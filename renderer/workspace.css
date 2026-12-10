@@ -1,0 +1,31 @@
+/* Extend the existing Coss-style operating surface; no replacement theme. */
+.toolbar nav { grid-template-columns: repeat(7, minmax(0, 1fr)); }
+.workspace-tabs { display:flex; flex-wrap:wrap; gap:6px; margin-block:16px 12px; padding:4px; border-radius:var(--radius); background:var(--muted); }
+.workspace-tabs button { flex:1 1 7em; border-color:transparent; background:transparent; box-shadow:none; }
+.workspace-tabs button[aria-selected=true] { color:var(--accent); border-color:var(--line); background:var(--panel); box-shadow:var(--control-shadow); }
+#workspace { overflow-wrap:anywhere; }
+#workspace :is(input:not([type=checkbox]),select,button) { min-block-size:44px; }
+#workspace [role=tabpanel] { padding-block:8px; }
+#workspace form { margin-block:12px 18px; }
+#workspace form > label { margin-block:10px; }
+#workspace .workspace-section + .workspace-section { margin-block-start:28px; padding-block-start:24px; border-block-start:1px solid var(--line); }
+#workspace fieldset { margin:0; min-inline-size:0; }
+#workspace .items > li { padding-block:14px; }
+#workspace .items h3 { margin-block-end:6px; }
+#workspace .items small { display:block; margin-block:5px 10px; }
+#workspace .items .actions { margin-block-start:10px; }
+.workspace-map { overflow:auto; max-block-size:540px; margin-block:14px; border:1px solid var(--line); border-radius:var(--radius); background:var(--bg); }
+.workspace-map > p { padding:12px; }
+.workspace-map svg { display:block; inline-size:100%; min-inline-size:650px; block-size:auto; }
+.workspace-map text { fill:var(--ink); font:14px system-ui, sans-serif; }
+.workspace-edge { stroke:var(--input); stroke-width:1.5; }
+.workspace-node { fill:var(--selected); stroke:var(--accent); stroke-width:1.5; }
+.workspace-image { display:block; max-inline-size:100%; max-block-size:65dvh; object-fit:contain; margin-block:14px; }
+.workspace-pair { padding-block:14px; border-block-end:1px solid var(--line); }
+.workspace-warning { padding:12px; border:1px solid var(--warning); border-radius:var(--radius); background:var(--warning-bg); color:var(--warning); white-space:pre-wrap; }
+#ws-detail,#ws-job-detail { margin-block-start:18px; padding-block-start:16px; border-block-start:1px solid var(--line); }
+#ws-client-token textarea { font-family:ui-monospace,monospace; overflow-wrap:anywhere; }
+#ws-client-libraries { min-block-size:112px; }
+#ws-restore-files { max-block-size:240px; font-size:12px; }
+#workspace [role=tabpanel]:focus-visible { outline:2px solid var(--focus); outline-offset:4px; }
+@media (max-width:560px) { .toolbar nav { grid-template-columns:repeat(4,minmax(0,1fr)); } #workspace > .heading { align-items:stretch; } #workspace > .heading > label { inline-size:100%; } }

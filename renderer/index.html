@@ -1,0 +1,237 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="pi-plugin-chrome" content="v2">
+  <title>MemOS 本地记忆</title>
+  <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="diagnostics.css">
+  <link rel="stylesheet" href="workspace.css">
+  <script src="diagnostics.js" defer></script>
+  <script src="features.js" defer></script>
+  <script src="workspace.js" defer></script>
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <header class="top"><div><h1>MemOS 本地记忆</h1><p id="scope">正在识别当前会话…</p></div><button id="refresh" type="button">刷新状态</button></header>
+  <div class="toolbar">
+    <div class="toolbar-inner">
+      <nav aria-label="管理页面">
+        <button type="button" data-view="overview" aria-controls="overview" aria-current="page">概览</button>
+        <button type="button" data-view="memory" aria-controls="memory">记忆库</button>
+        <button type="button" data-view="workspace" aria-controls="workspace">工作台</button>
+        <button type="button" data-view="assistant" aria-controls="assistant">问答与提取</button>
+        <button type="button" data-view="remote" aria-controls="remote">REST / Hub</button>
+        <button type="button" data-view="skills" aria-controls="skills">技能</button>
+        <button type="button" data-view="deploy" aria-controls="deploy">技能服务</button>
+      </nav>
+      <p id="notice" role="status">正在检查本地数据库…</p>
+    </div>
+  </div>
+  <main aria-busy="false">
+    <section id="overview" aria-label="概览">
+      <section class="surface" aria-labelledby="project-scope-title">
+        <div class="heading">
+          <h2 id="project-scope-title">项目记忆范围</h2>
+          <button id="choose-project-folder" type="button" disabled>其他文件夹…</button>
+        </div>
+        <label id="project-options" hidden>PI-Desktop 项目<select id="project-selection"></select></label>
+        <p id="project-scope-empty" class="meta" hidden></p>
+        <form id="project-scope" hidden>
+          <p id="project-folder" class="meta"></p>
+          <div class="actions">
+            <label>记忆范围<select id="project-scope-mode" name="mode"><option value="default">使用默认规则</option><option value="project">按项目隔离</option><option value="session">按会话隔离</option></select></label>
+            <button id="save-project-scope" class="primary" type="submit" disabled>保存项目范围</button>
+          </div>
+          <p class="meta">按项目隔离时，同一文件夹下的会话共享记忆。按会话隔离时，每个会话有自己的记忆。切换后，原有记忆仍保存在原范围。</p>
+        </form>
+      </section>
+      <section class="surface" aria-labelledby="overview-title">
+        <div class="heading"><h2 id="overview-title">本地记忆库</h2><button id="diagnose" type="button">检查状态</button></div>
+        <dl class="status" id="connections"></dl>
+        <p id="storage-message" class="meta" role="status"></p>
+        <div id="initialize-box" hidden>
+          <p id="initialize-explanation">仅对空的现有目录初始化。此操作只创建 SQLite schema，不导入或迁移旧数据。</p>
+          <button id="initialize" class="primary" type="button">确认初始化空数据库</button>
+        </div>
+        <ul id="diagnosis"></ul>
+      </section>
+      <form id="settings" class="surface" aria-labelledby="settings-title">
+        <div class="heading"><h2 id="settings-title">本地设置</h2></div>
+        <label>本地数据库目录<input name="localMemoryPath" maxlength="1024" autocomplete="off" spellcheck="false" required></label>
+        <div class="grid">
+          <label>本地用户 ID<input name="userId" maxlength="180" autocomplete="off"></label>
+          <label>命名记忆库（逗号分隔）<input name="libraryNames" maxlength="500" autocomplete="off"></label>
+        </div>
+        <div class="grid">
+          <fieldset>
+            <legend>默认记忆范围</legend>
+            <label class="check"><input name="projectIsolation" type="checkbox"> 默认按项目隔离</label>
+            <label class="check"><input name="sessionIsolation" type="checkbox"> 默认按会话隔离</label>
+            <label class="check"><input name="ordinaryRecall" type="checkbox"> 自动召回当前范围的普通记忆与导入资料</label>
+            <p class="meta">默认关闭。开启后用本地索引召回；最多 7 条相关资料和有效偏好会作为不可信历史参考发送给当前会话模型。包括当前范围已配置的命名库，不调用嵌入服务。</p>
+          </fieldset>
+          <fieldset>
+            <legend>技能学习</legend>
+            <label class="check"><input name="skillLearning" type="checkbox"> 开启可选技能学习</label>
+            <label class="check"><input name="skillFollowModel" type="checkbox"> 技能学习跟随当前会话模型</label>
+            <label class="check"><input name="skillLightweight" type="checkbox"> 使用轻量学习模式</label>
+            <p class="meta">轻量模式保留轨迹采集，暂停新任务评分和技能演化。更改后重启技能引擎，既有记录继续可查。</p>
+            <label>技能采集库<input name="skillScopeLibrary" maxlength="40" placeholder="默认沿用旧范围"></label>
+            <p class="meta">填写 default 或已配置的命名库后，与该普通库使用相同用户和隔离规则，需要宿主模型上下文权限。清空可查看原范围，切换保留两边的历史。</p>
+          </fieldset>
+        </div>
+        <div class="grid">
+          <label>技能引擎端口<input name="skillPort" type="number" min="1" max="65535" required></label>
+          <label>管理器端口<input name="managerPort" type="number" min="1" max="65535" required></label>
+        </div>
+        <div class="form-footer"><button class="primary" type="submit">保存设置</button></div>
+      </form>
+    </section>
+    <section id="memory" hidden aria-labelledby="memory-title">
+      <div class="heading"><h2 id="memory-title">记忆库</h2><button id="trash-view" type="button" disabled>回收站</button></div>
+      <div class="grid"><label>当前库<select id="library"><option value="default">默认库</option></select></label><label>浏览分类<select id="kind"><option value="text">普通记忆</option><option value="preference">偏好</option><option value="tool">工具经验</option><option value="skill">技能经验</option><option value="knowledge">导入资料</option></select></label></div>
+      <div id="active-search">
+        <form id="search" class="actions"><input name="query" type="search" aria-label="检索词" placeholder="检索当前库" maxlength="4000"><select name="mode" aria-label="检索方式"><option value="fulltext">全文检索</option><option value="literal">字面匹配</option><option value="semantic">本机语义</option><option value="hybrid">本机混合</option><option value="model">语义 · 已选模型</option><option value="model-hybrid">混合 · 已选模型</option></select><button class="primary" type="submit">检索</button><button id="browse" type="button">浏览</button></form>
+        <p class="meta">全文检索仅在本地运行。语义／混合检索持久保存资料向量，只为新增或改变的资料生成向量；服务或模型变更后分开构建，不再限制 128 条候选。</p>
+        <label id="history-box" class="check"><input id="include-history" type="checkbox"> 显示被纠正的历史记录（不参与默认检索）</label>
+        <details id="index-box"><summary>检索索引</summary><div class="actions"><button id="index-status" type="button">查看索引状态</button><button id="index-prepare" type="button">构建本地全文索引</button></div><pre id="index-output" hidden></pre></details>
+      </div>
+      <p id="trash-hint" class="meta" hidden>按当前库和分类查看。恢复时，记录会回到原记忆范围。</p>
+      <p id="result-label" class="meta"></p><ul id="records" class="items"></ul>
+      <button id="cancel-model" type="button" hidden disabled>停止当前模型作业</button>
+      <div id="pager" class="actions" hidden><button id="previous" type="button">上一页</button><span id="page"></span><button id="next" type="button">下一页</button></div>
+      <details id="remember-box"><summary>写入记忆</summary><form id="remember"><label>记忆正文<textarea name="text" maxlength="4000" required rows="3"></textarea></label><button class="primary" type="submit">确认保存</button></form></details>
+      <details id="import-box">
+        <summary>导入项目资料</summary>
+        <p id="import-hint" class="meta"></p>
+        <form id="import">
+          <label>项目内的文件路径<input name="path" maxlength="1000" placeholder="docs/notes.md" aria-describedby="import-hint" required disabled></label>
+          <label>图片识别方式<select name="ocrLanguage"><option value="">按文档导入</option><option value="chi_sim+eng">OCR · 中文与英文</option><option value="chi_sim">OCR · 简体中文</option><option value="eng">OCR · 英文</option><option value="vision">本机视觉</option><option value="model-vision">视觉 · 已选模型</option></select></label>
+          <button class="primary" type="submit" disabled>导入到当前库</button>
+        </form>
+      </details>
+      <details id="snapshot-box"><summary>快照与迁移</summary>
+        <p class="meta">快照包含当前库的活跃记录和回收站。导入前会显示预览。</p>
+        <div class="actions"><button id="export-snapshot" type="button">下载当前库快照</button></div>
+        <form id="import-snapshot"><label>备份文件<input name="file" type="file" accept=".json,application/json" required></label><label id="import-owner-field" hidden>上游来源 profile<select id="import-owner"></select></label><button type="submit">预览并导入</button></form>
+        <h3 class="backup-heading">每日快照</h3>
+        <p class="meta" id="backup-state">可按当前范围设置备份计划。</p>
+        <form id="schedule-backup" class="actions"><label>本地时间<input name="time" type="time" value="20:00" required></label><button type="submit">设置每日快照</button><button type="button" id="disable-backup">停用计划</button><button type="button" id="download-backup">下载最近快照</button><button type="button" id="refresh-backup">查看计划</button></form>
+      </details>
+      <details id="model-connections">
+        <summary>视觉与语义模型</summary>
+        <p class="meta">选择 OpenAI 兼容服务中的模型，也可以手动输入模型 ID。</p>
+        <div class="model-connections">
+          <form id="vision-connection">
+            <fieldset disabled>
+              <legend>视觉模型</legend>
+              <label>模型<select name="choice" required aria-describedby="vision-connection-status"><option value="">选择模型</option></select></label>
+              <label hidden>模型 ID<input name="model" maxlength="240" autocomplete="off" required disabled></label>
+              <p id="vision-connection-status" class="meta" role="status">正在读取设置…</p>
+              <details class="model-connection-details" open>
+                <summary>服务连接</summary>
+                <div class="grid">
+                  <label>API 基础地址<input name="endpoint" type="url" maxlength="2048" placeholder="https://服务地址/v1" autocomplete="off" required></label>
+                  <label>API 密钥<input name="apiKey" type="password" autocomplete="new-password" maxlength="4096"></label>
+                  <label class="check"><input name="clearApiKey" type="checkbox"> 清除已保存的密钥</label>
+                </div>
+              </details>
+              <div class="actions"><button id="vision-models" type="button">读取模型列表</button><button class="primary" type="submit">保存视觉模型</button></div>
+            </fieldset>
+          </form>
+          <form id="embedding-connection">
+            <fieldset disabled>
+              <legend>语义检索模型</legend>
+              <label>模型<select name="choice" required aria-describedby="embedding-connection-status"><option value="">选择模型</option></select></label>
+              <label hidden>模型 ID<input name="model" maxlength="240" autocomplete="off" required disabled></label>
+              <p id="embedding-connection-status" class="meta" role="status">正在读取设置…</p>
+              <details class="model-connection-details" open>
+                <summary>服务连接</summary>
+                <div class="grid">
+                  <label>API 基础地址<input name="endpoint" type="url" maxlength="2048" placeholder="https://服务地址/v1" autocomplete="off" required></label>
+                  <label>API 密钥<input name="apiKey" type="password" autocomplete="new-password" maxlength="4096"></label>
+                  <label class="check"><input name="clearApiKey" type="checkbox"> 清除已保存的密钥</label>
+                </div>
+              </details>
+              <div class="actions"><button id="embedding-models" type="button">读取模型列表</button><button class="primary" type="submit">保存嵌入模型</button></div>
+            </fieldset>
+          </form>
+        </div>
+      </details>
+      <details><summary>本机语义检索设置</summary><form id="embedding-settings"><div class="grid"><label>本机端口<input name="port" type="number" min="1" max="65535" required></label><label>嵌入模型<input name="model" maxlength="240" required></label></div><p class="meta">使用 127.0.0.1 上已启动的 OpenAI 兼容嵌入服务。语义检索发送查询及候选正文给这个本机服务。</p><div class="actions"><button type="submit">保存嵌入设置</button><button id="embedding-load" type="button">读取设置</button></div></form></details>
+      <details><summary>本机视觉服务设置</summary><form id="vision-settings"><div class="grid"><label>本机端口<input name="port" type="number" min="1" max="65535" required></label><label>视觉模型<input name="model" maxlength="240" required></label></div><p class="meta">使用 127.0.0.1 上的 OpenAI 兼容视觉服务描述图片并保存文字结果。</p><div class="actions"><button type="submit">保存视觉设置</button><button id="vision-load" type="button">读取设置</button></div></form></details>
+      <div id="record-detail" hidden></div>
+    </section>
+    <section id="assistant" hidden aria-labelledby="assistant-title">
+      <div class="heading"><h2 id="assistant-title">问答与经验提取</h2><button id="load-models" type="button">刷新可用模型</button></div>
+      <div class="grid"><label>记忆库<select id="assistant-library"></select></label><label>PI-Desktop 模型<select id="assistant-model"><option value="">先加载模型</option></select></label></div>
+      <p class="meta">问答将问题和匹配到的记忆片段发给所选模型。提取只发送你填写的材料。</p>
+      <details open><summary>记忆问答</summary>
+        <form id="chat-memory"><label>检索词<input name="query" maxlength="4000" required></label><label>问题<textarea name="text" rows="3" maxlength="2000" required></textarea></label><button class="primary" type="submit">提交问答</button></form>
+        <div id="chat-answer" hidden aria-live="polite"></div>
+      </details>
+      <details><summary>提取经验</summary>
+        <form id="extract-experience"><label>对话、工具结果或笔记<textarea name="text" rows="6" maxlength="48000" required></textarea></label><button class="primary" type="submit">生成待保存的经验</button></form>
+        <div id="experience-review" hidden><h3>选择要保存的经验</h3><ul id="experience-items" class="items"></ul><button id="save-experience" type="button">保存所选经验</button></div>
+      </details>
+    </section>
+    <section id="remote" hidden aria-labelledby="remote-title">
+      <div class="heading"><h2 id="remote-title">可选 REST / Hub</h2><button id="remote-load" type="button">读取连接设置</button></div>
+      <p class="meta">远程连接默认关闭。此处的操作使用所选连接，本地记忆继续保存到 SQLite。</p>
+      <form id="remote-settings" hidden>
+        <label class="check"><input name="enabled" type="checkbox"> 启用可选远程功能</label>
+        <div class="grid">
+          <div><label class="check"><input name="memoryEnabled" type="checkbox"> REST 记忆</label><label>REST HTTPS 地址<input name="memoryUrl" type="url" maxlength="2048"></label><label>REST 令牌<input name="memoryToken" type="password" autocomplete="new-password" maxlength="4096"></label><label>REST 认证<select name="memoryAuth"><option value="bearer">Bearer</option><option value="raw">原始令牌</option></select></label><label class="check"><input name="clearMemoryToken" type="checkbox"> 清除保存的 REST 令牌</label></div>
+          <div><label class="check"><input name="hubEnabled" type="checkbox"> Hub</label><label>Hub HTTPS 地址<input name="hubUrl" type="url" maxlength="2048"></label><label>Hub 令牌<input name="hubToken" type="password" autocomplete="new-password" maxlength="4096"></label><label class="check"><input name="clearHubToken" type="checkbox"> 清除保存的 Hub 令牌</label></div>
+        </div>
+        <button class="primary" type="submit">保存连接设置</button>
+      </form>
+      <div id="remote-controls" hidden>
+        <details id="rest-actions" open><summary>REST 记忆</summary>
+          <form id="rest-operation"><div class="grid"><label>远程用户 ID<input name="userId" maxlength="180" required></label><label>远程 Cube ID（混合检索以逗号分隔）<input name="cubeId" maxlength="1447"></label><label>操作<select name="action"><option value="status">检查连接</option><option value="list">浏览</option><option value="search">搜索</option><option value="mixed_search">跨 Cube ／类型混合检索</option><option value="pull">迁移一页到本地</option><option value="remember">写入远程记忆</option><option value="feedback">提交远程纠正</option><option value="push">推送指定本地记忆</option><option value="delete">删除指定远程记忆</option><option value="create_cube">创建远程原生 Cube</option><option value="scheduler_status">查看远程调度状态</option></select></label><label>记录类型<select name="kind"><option value="text">普通记忆</option><option value="preference">偏好</option></select></label><label>页码<input name="page" type="number" min="1" value="1" required></label><label>传输用的本地库<select name="library" id="rest-local-library"></select></label></div>
+          <label>检索词、记忆、纠正内容或 Cube 名称<textarea name="text" maxlength="4000" rows="3"></textarea></label><label>目标记录或调度任务 ID<input name="memoryId" maxlength="180"></label><button class="primary" type="submit">执行 REST 操作</button></form>
+        </details>
+        <details id="hub-actions"><summary>Hub 技能与成员</summary>
+          <form id="hub-operation"><div class="grid"><label>操作<select name="action"><option value="status">检查连接</option><option value="list">浏览技能</option><option value="pull">审阅并拉取</option><option value="publish">审阅并发布技能</option><option value="unpublish">撤回已发布技能</option><option value="policy_publish">审阅并发布策略</option><option value="policy_unpublish">撤回策略</option><option value="world_model_publish">审阅并发布世界模型</option><option value="world_model_unpublish">撤回世界模型</option><option value="admin_snapshot">Hub 成员管理列表</option><option value="admin_approve">审批成员</option><option value="admin_reject">拒绝申请</option><option value="admin_remove">移除成员及共享内容</option></select></label><label>条目 ID／成员 ID<input name="skillId" maxlength="180"></label></div><button class="primary" type="submit">执行 Hub 操作</button></form>
+        </details>
+      </div>
+      <pre id="remote-result" hidden></pre>
+    </section>
+    <section id="skills" hidden aria-labelledby="skills-title">
+      <div class="heading"><h2 id="skills-title">可选技能学习</h2><div class="actions"><button id="traces" type="button">执行轨迹</button><button id="load-skills" type="button">刷新技能</button></div></div>
+      <p class="meta">普通记忆和技能保留独立存储，可在同一回合统一提供有来源标记的参考。下方诊断只读，不调用模型、不提交反馈、不关闭任务。</p>
+      <p id="skill-count" class="meta" role="status" hidden></p>
+      <ul id="skill-list" class="items"></ul>
+      <div id="skill-pager" class="actions diag-pager" aria-label="技能分页" hidden><button id="skill-previous" type="button" disabled>上一页</button><span id="skill-page" aria-live="polite"></span><button id="skill-next" type="button" disabled>下一页</button></div>
+      <div id="skill-detail" hidden></div>
+      <div id="skill-diagnostics"></div>
+    </section>
+    <section id="deploy" hidden aria-labelledby="deploy-title">
+      <div class="heading"><h2 id="deploy-title">本机服务管理</h2><div class="actions"><button id="manager-status" type="button">刷新状态</button><button id="manager-start" class="primary" type="button" disabled hidden>启动管理器</button></div></div>
+      <dl class="status" id="services"></dl>
+      <p id="setup-hint" class="meta" role="status"></p>
+      <div id="manager-controls" hidden>
+      <div class="actions"><label>组件<select id="component"><option value="skills">技能依赖</option><option value="documents">文档解析依赖</option></select></label><button id="install" type="button">安装组件</button></div>
+      <div class="actions"><label>服务<select id="service"><option value="skill">技能引擎</option></select></label><button id="start" class="primary" type="button">启动</button><button id="stop" type="button">停止</button><button id="logs" type="button">本机事件日志</button></div>
+      <ul id="jobs" class="items"></ul><pre id="log-output" hidden></pre>
+      <details id="managed-rest"><summary>本机 MemOS REST</summary>
+        <p class="meta">需要本机 Docker Compose。启动前在插件数据目录的 <code>manager/rest.env</code> 配置模型与 Neo4j 密码。服务只监听本机回环。</p>
+        <p id="managed-rest-status" class="meta" role="status">尚未检查。</p>
+        <div class="actions"><button id="managed-rest-check" type="button">检查 REST 状态</button><button id="managed-rest-install" type="button">安装 REST 源码</button><button id="managed-rest-start" class="primary" type="button" disabled>启动 REST</button><button id="managed-rest-stop" type="button" disabled>停止 REST</button></div>
+      </details>
+      <details><summary>手动技能模型配置</summary><form id="models"><p class="meta">配置仅供可选技能引擎使用。已保存配置和密钥不会回显。</p><button id="template" type="button">载入空白模板</button><label>完整 YAML<textarea name="content" rows="10" maxlength="65536" spellcheck="false" autocomplete="off" required></textarea></label><button class="primary" type="submit">验证并保存</button></form></details>
+      </div>
+    </section>
+    <section id="workspace" hidden aria-labelledby="workspace-title"></section>
+  </main>
+  <dialog id="confirm" aria-labelledby="confirm-title" aria-describedby="confirm-text">
+    <form method="dialog">
+      <h2 id="confirm-title">确认操作</h2>
+      <p id="confirm-text"></p>
+      <div class="actions"><button value="cancel" autofocus>取消</button><button class="primary" value="accept">确认</button></div>
+    </form>
+  </dialog>
+</body>
+</html>

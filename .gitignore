@@ -1,0 +1,37 @@
+# Local runs, historical candidates and generated evidence
+candidates/
+rollback/
+Temp/
+node_modules/
+*.log
+*.sqlite
+*.sqlite-*
+*.db
+*.db-*
+*.bak
+*.backup
+*.dump
+
+# Local credentials and private certificates
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+*.crt
+
+# Desktop installers are not plugin source
+*.exe
+
+# OS/editor files
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+
+# Local acceptance reports contain machine-specific evidence
+ACCEPTANCE.md
+PARITY.md
+*.piplug
