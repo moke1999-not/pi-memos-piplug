@@ -1,10 +1,15 @@
 # MemOS Memory for PI-Desktop
 
-**0.19.10 候选版** · [下载安装包](dist/public/local.memos-0.19.10.piplug?raw=1)
+**0.19.11 候选版** · [下载安装包](dist/public/local.memos-0.19.11.piplug?raw=1)
 
 在 PI-Desktop 插件页选择「从安装包安装」，导入下载的 `.piplug`。升级前请备份数据，并确认记忆库目录与原配置一致。
 
-其他版本 · [0.19.9](dist/public/local.memos-0.19.9.piplug?raw=1) · [0.19.0](dist/public/local.memos-0.19.0.piplug?raw=1)
+其他版本 · [0.19.10](dist/public/local.memos-0.19.10.piplug?raw=1) · [0.19.9](dist/public/local.memos-0.19.9.piplug?raw=1) · [0.19.0](dist/public/local.memos-0.19.0.piplug?raw=1)
+
+## 0.19.11 学习队列保留原任务的模型授权
+
+- 评分、策略、世界模型和技能生成在排队时保留各自的模型路由及恢复授权。显式恢复触发队列清空时，普通任务仍沿用原回合路由。
+- 继续使用原引擎和依赖缓存。更新后重启技能引擎以应用兼容补丁。跟随模型恢复仍需要支持 `agent.reviewCompletion` 的桌面宿主。
 
 ## 0.19.10 恢复失败不再降级提交奖励（候选版）
 
