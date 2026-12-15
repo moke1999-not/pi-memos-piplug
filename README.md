@@ -1,10 +1,10 @@
 # MemOS Memory for PI-Desktop
 
-**0.19.13 候选版** · [下载安装包](dist/public/local.memos-0.19.13.piplug?raw=1)
+**0.19.13 候选版** · [下载安装包](https://github.com/moke1999-not/pi-memos-piplug/releases/download/v0.19.13/local.memos-0.19.13.piplug)
 
 在 PI-Desktop 插件页选择「从安装包安装」，导入下载的 `.piplug`。升级前请备份数据，并确认记忆库目录与原配置一致。
 
-其他版本 · [0.19.12](dist/public/local.memos-0.19.12.piplug?raw=1) · [0.19.11](dist/public/local.memos-0.19.11.piplug?raw=1) · [0.19.10](dist/public/local.memos-0.19.10.piplug?raw=1) · [0.19.9](dist/public/local.memos-0.19.9.piplug?raw=1) · [0.19.0](dist/public/local.memos-0.19.0.piplug?raw=1)
+[全部发布记录](https://github.com/moke1999-not/pi-memos-piplug/releases) · [0.19.12](https://github.com/moke1999-not/pi-memos-piplug/releases/download/v0.19.12/local.memos-0.19.12.piplug) · [0.19.11](https://github.com/moke1999-not/pi-memos-piplug/releases/download/v0.19.11/local.memos-0.19.11.piplug) · [0.19.10](https://github.com/moke1999-not/pi-memos-piplug/releases/download/v0.19.10/local.memos-0.19.10.piplug) · [0.19.9](https://github.com/moke1999-not/pi-memos-piplug/releases/download/v0.19.9/local.memos-0.19.9.piplug) · [0.19.0 正式版](https://github.com/moke1999-not/pi-memos-piplug/releases/download/v0.19.0/local.memos-0.19.0.piplug)
 
 ## 0.19.13 冷启动首轮模型路由
 
