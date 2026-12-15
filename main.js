@@ -1,3 +1,4 @@
+const { readFile } = require('node:fs/promises');
 const { createHash, createHmac, randomBytes } = require("node:crypto");
 const { resolve, join } = require("node:path");
 const { loadKnowledgeFile, sourcePrefix } = require("./knowledge.cjs");
@@ -28,6 +29,7 @@ const maxNamedLibraries = 10;
 const defaultMemoryPath = "D:\\PI-Desktop\\memos-data";
 const projectModeKeys = { project: "projectIsolationFolders", session: "sessionIsolationFolders" };
 let pendingSettingsSave = Promise.resolve();
+let modelContextDataDir;
 let panelManager;
 let panelManagerStart;
 let serviceSwitchTask;
@@ -365,6 +367,7 @@ function requireSourceIdentifier(value) {
 function memoryCubeId(scope, identity) { return `pi-${scope}-${createHash("sha256").update(identity).digest("hex")}`; }
 
 async function onLoad() {
+  modelContextDataDir = await pi.plugin.getDataPath();
   await pi.agent.registerTool({ ...tool, execute });
   await pi.agent.registerTool({ ...maintenance, execute: executeMaintenance });
   await pi.agent.registerTool({ ...platformTool, planSafeActions: ['status','skill_get','graph_query','image_list','image_get','jobs','job_get','model_get'], execute: (args, context) => platform.handle(args, context) });
@@ -373,6 +376,7 @@ async function onLoad() {
   scheduler.start();
 }
 async function onUnload() {
+  modelContextDataDir = undefined;
   serviceSwitchController?.abort();
   scheduler.stop();
   await platform.close();
@@ -465,23 +469,38 @@ async function selectedSkillScope(context, settings) {
 }
 
 async function onModelContext(input, context) {
-  try { await modelWorker.record(input, context); } catch { /* Model routing must not block the user turn. */ }
+  const signal = context?.signal;
+  if (signal?.aborted) return { text: "" };
+  let settings, dataDir;
   try {
-    const settings = await pi.plugin.getSettings();
+    // The directory is stable; settings must be fresh on every callback.
+    if (modelContextDataDir) {
+      dataDir = modelContextDataDir;
+      const stored = JSON.parse(await readFile(join(dataDir, 'settings.json'), 'utf8').catch(error => {
+        if (error.code === 'ENOENT') return '{}';
+        throw error;
+      }));
+      if (!stored || typeof stored !== 'object' || Array.isArray(stored)) return { text: "" };
+      settings = { ...Object.fromEntries(contributes.settings.map(item => [item.key, item.default])), ...stored };
+    } else {
+      [settings, dataDir] = await Promise.all([pi.plugin.getSettings(), pi.plugin.getDataPath()]);
+    }
+    signal?.throwIfAborted();
+  } catch { return { text: "" }; }
+  try { await modelWorker.record(input, context, { settings, dir: dataDir }); } catch { /* Model routing must not block the user turn. */ }
+  try {
     if (settings.skillLearning === true && selectedSkillLibrary(settings)) {
       const revision = skillScopeRevision(settings);
-      const signal = context?.signal;
       const scoped = await selectedSkillScope({ sessionId: input.sessionId, signal }, settings);
       if (revision === skillScopeRevision(await pi.plugin.getSettings())) {
-        await recordSkillScope(await pi.plugin.getDataPath(), { ...scoped, sessionId: input.sessionId, turnId: input.turnId, revision }, signal);
+        await recordSkillScope(dataDir, { ...scoped, sessionId: input.sessionId, turnId: input.turnId, revision }, signal);
       }
     }
   } catch { /* Unavailable session metadata must not block the active model. */ }
   try {
     context?.signal?.throwIfAborted();
-    const settings = await pi.plugin.getSettings();
     if (settings.ordinaryRecall !== true) return { text: "" };
-    const query = ordinaryRecall.consumeQuery(await pi.plugin.getDataPath(), input.sessionId, context?.signal);
+    const query = ordinaryRecall.consumeQuery(dataDir, input.sessionId, signal);
     if (!query) return { text: "" };
     const scope = await memoryScope({ sessionId: input.sessionId, signal: context?.signal }, false, settings);
     if (scope.projectPath && normalizeProjectPath(scope.projectPath) !== normalizeProjectPath(query.cwd)) return { text: "" };

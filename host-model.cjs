@@ -29,11 +29,11 @@ function createHostModelWorker(pi, recovery) {
   let timer;
   let generation = 0;
   let lastCompletionAt = 0;
-  async function record(input, context = {}) {
-    if (!validId(input?.sessionId) || !validId(input?.turnId) || !validKey(input?.modelKey)) return;
-    const settings = await pi.plugin.getSettings();
+  async function record(input, context = {}, configuration) {
+    if (!validId(input?.sessionId) || !validId(input?.turnId) || !validKey(input?.modelKey) || context.signal?.aborted) return;
+    const settings = configuration?.settings ?? await pi.plugin.getSettings();
     if (!enabled(settings) || context.signal?.aborted) return;
-    const dir = await pi.plugin.getDataPath();
+    const dir = configuration?.dir ?? await pi.plugin.getDataPath();
     const route = { sessionId: input.sessionId, turnId: input.turnId, modelKey: input.modelKey, observedAt: Date.now() };
     writes = writes.catch(() => {}).then(async () => {
       if (context.signal?.aborted) return;

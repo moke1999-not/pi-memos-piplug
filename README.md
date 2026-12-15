@@ -1,10 +1,14 @@
 # MemOS Memory for PI-Desktop
 
-**0.19.12 候选版** · [下载安装包](dist/public/local.memos-0.19.12.piplug?raw=1)
+**0.19.13 候选版** · [下载安装包](dist/public/local.memos-0.19.13.piplug?raw=1)
 
 在 PI-Desktop 插件页选择「从安装包安装」，导入下载的 `.piplug`。升级前请备份数据，并确认记忆库目录与原配置一致。
 
-其他版本 · [0.19.11](dist/public/local.memos-0.19.11.piplug?raw=1) · [0.19.10](dist/public/local.memos-0.19.10.piplug?raw=1) · [0.19.9](dist/public/local.memos-0.19.9.piplug?raw=1) · [0.19.0](dist/public/local.memos-0.19.0.piplug?raw=1)
+其他版本 · [0.19.12](dist/public/local.memos-0.19.12.piplug?raw=1) · [0.19.11](dist/public/local.memos-0.19.11.piplug?raw=1) · [0.19.10](dist/public/local.memos-0.19.10.piplug?raw=1) · [0.19.9](dist/public/local.memos-0.19.9.piplug?raw=1) · [0.19.0](dist/public/local.memos-0.19.0.piplug?raw=1)
+
+## 0.19.13 冷启动首轮模型路由
+
+插件加载时取得稳定的插件数据目录；模型上下文回调直接读取该目录中的本机设置，每回合重新读取，不缓存设置。路由记录复用该回调的读取结果，避免冷启动的往返 IPC 耗尽原有 250 毫秒预算。不增加预热等待。取消、模型发送前复核，以及普通召回和命名库的最终范围检查保留。
 
 ## 0.19.11 学习队列保留原任务的模型授权
 

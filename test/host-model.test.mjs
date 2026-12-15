@@ -241,6 +241,7 @@ test('pinned preparation is idempotent and disables only host JSON retries', asy
 
 test("host callback records the exact model route without adding prompt text", async (t) => {
   const f = await workerFixture(t);
+  await writeFile(join(f.dir, 'settings.json'), JSON.stringify(f.settings));
   const main = await readFile(new URL("../main.js", import.meta.url), "utf8");
   const mainRequire = createRequire(new URL("../main.js", import.meta.url));
   const services = [];

@@ -14,7 +14,7 @@ test('local memory diagnosis is read-only, uses no network, and omits account da
   const path = process.platform === 'win32' ? 'D:/invalid-memos-diagnostics-fixture' : '/invalid-memos-diagnostics-fixture';
   const sandbox = {
     module: { exports: {} }, require,
-    pi: { plugin: { getSettings: async () => ({ userId: 'private-user', localMemoryPath: path }) },
+    pi: { plugin: { getSettings: async () => ({ userId: 'private-user', localMemoryPath: path }), getDataPath: async () => path },
       net: { fetch: async () => assert.fail('Unexpected network call') },
       session: { get: async ({ sessionId }) => ({ sessionId, projectId: 1, projectPath: path }) },
       agent: { registerTool: async tool => tools.set(tool.name, tool), unregisterTool: async () => {} } },

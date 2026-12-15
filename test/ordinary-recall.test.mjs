@@ -23,7 +23,11 @@ async function fixture(t, patch = {}) {
     agent: { registerTool: async value => tools.set(value.name, value), unregisterTool: async () => {} },
     net: { fetch: async () => { network++; throw new Error('network must not run'); } },
   };
-  const sandbox = { module: { exports: {} }, require: mainRequire, pi, Buffer, AbortSignal, process, console, setTimeout, clearTimeout };
+  const sandbox = { module: { exports: {} }, require(name) {
+    if (name !== 'node:fs/promises') return mainRequire(name);
+    const fs = mainRequire(name);
+    return { ...fs, readFile: async (file, ...args) => file === join(directory, 'settings.json') ? JSON.stringify(settings) : fs.readFile(file, ...args) };
+  }, pi, Buffer, AbortSignal, process, console, setTimeout, clearTimeout };
   runInNewContext(source, sandbox);
   const plugin = sandbox.module.exports;
   await plugin.onLoad(); t.after(() => plugin.onUnload());
