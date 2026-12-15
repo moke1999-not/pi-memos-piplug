@@ -6,13 +6,15 @@ import { join, resolve, toNamespacedPath } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { fileURLToPath } from 'node:url';
 import { prepareSkillStorage } from './prepare-engine.mjs';
-import { createHostModelQueue, validModelRoute } from './host-model-queue.mjs';
-import { installedSkillRuntime, skillRuntimeLoader, skillRuntimePath } from './skill-runtime.mjs';
-import { createSkillDiagnostics, diagnosticFile, DiagnosticsError, isDiagnosticAction, readExistingSkillCore, validateDiagnosticsArgs } from './skill-diagnostics.mjs';
+import { createHostModelQueue, validModelRoute, validRecoveryReview } from './host-model-queue.mjs';
+import { adoptSkillRuntime, installedSkillRuntime, skillRuntimeLoader, skillRuntimePath } from './skill-runtime.mjs';
+import { createSkillDiagnostics, diagnosticFile, DiagnosticsError, isDiagnosticAction, readExistingSkillCore, redactText, validateDiagnosticsArgs } from './skill-diagnostics.mjs';
 import { GovernanceError, validateGovernance } from './skill-governance.mjs';
 import { createSkillGovernance } from './skill-governance-store.mjs';
 import { createSkillEmbeddingMaintenance } from './skill-embedding-maintenance.mjs';
+import { createSkillRecall } from './skill-recall.mjs';
 import skillScope from './skill-scope.cjs';
+import relevance from './skill-relevance.cjs';
 
 const agent = 'pi-desktop';
 const idPattern = /^[\w:-]{1,180}$/;
@@ -25,12 +27,14 @@ class RequestError extends Error {
   }
 }
 
-function describeRecoveryConnection(config, revision) {
+function describeRecoveryConnection(config, revision, host = false) {
   const main = config.llm;
   const rows = [
-    ['聊天与评分', main, '/chat/completions'],
-    ['策略与技能', config.skillEvolver?.model?.trim() ? config.skillEvolver : main, '/chat/completions'],
-    ['世界模型', config.l3Llm?.model?.trim() ? config.l3Llm : main, '/chat/completions'],
+    ...(!host ? [
+      ['聊天与评分', main, '/chat/completions'],
+      ['策略与技能', config.skillEvolver?.model?.trim() ? config.skillEvolver : main, '/chat/completions'],
+      ['世界模型', config.l3Llm?.model?.trim() ? config.l3Llm : main, '/chat/completions'],
+    ] : []),
     ['文本嵌入', config.embedding, '/embeddings'],
   ];
   const models = [];
@@ -49,7 +53,7 @@ function describeRecoveryConnection(config, revision) {
     url.pathname = path.endsWith(suffix) ? path : path + suffix;
     models.push({ purpose, provider: model.provider, model: model.model, endpoint: url.toString() });
   }
-  return { revision, models };
+  return { revision, models, ...(host ? { mode: 'host' } : {}) };
 }
 
 function requireId(value) {
@@ -85,7 +89,7 @@ async function execute(core, namespace, action, args, readDiagnostics) {
     case 'start': {
       const turn = startInput(scope, args);
       const result = await core.onTurnStart({ ...turn, deadlineAt: Date.now() + 6000 });
-      return { sessionId: result.query.sessionId, episodeId: result.query.episodeId, context: recallContext(result.injectedContext) };
+      return { sessionId: result.query.sessionId, episodeId: result.query.episodeId, context: relevance.recallTerms(turn.userText).length ? recallContext(result.hits) : '', recallFormat: 'quoted-v1' };
     }
     case 'prepare':
       return core.prepareTurn({ ...startInput(scope, args), contextHints: { __memosBackgroundLifecycle: true } });
@@ -117,7 +121,7 @@ async function execute(core, namespace, action, args, readDiagnostics) {
       const query = boundedText(args.query, 512).trim();
       if (!query) throw new RequestError(400, 'Missing search query');
       const result = await core.searchMemory({ ...scope, query, topK: { tier2: 5, tier3: 5 } });
-      return { context: recallContext(result.injectedContext), hits: result.hits.map(({ refId, refKind, score }) => ({ refId, refKind, score })) };
+      return { context: recallContext(result.hits), recallFormat: 'quoted-v1', hits: result.hits.map(({ refId, refKind, score }) => ({ refId, refKind, score })) };
     }
     case 'finish': {
       const trace = await core.getTrace(requireId(args.traceId), namespace);
@@ -198,14 +202,30 @@ async function execute(core, namespace, action, args, readDiagnostics) {
   }
 }
 
-function recallContext(context) {
-  return context
-    .replace(/memos_skill_get\(id="([\w:-]+)"\)/g, 'memos_skill({"action":"invoke","skillId":"$1"})')
-    .replace(/memos_timeline\(episodeId="([\w:-]+)"\)/g, 'memos_skill({"action":"timeline","episodeId":"$1"})')
-    .replace(/memos_get\(id="([\w:-]+)", kind="(trace|policy|world_model)"\)/g, 'memos_skill({"action":"inspect","id":"$1","kind":"$2"})')
-    .replace('call `memos_skill_get` to load any you decide to use', 'call `memos_skill` with action `invoke` to load any you decide to use')
-    .replace(/\nAvailable follow-up tools:[\s\S]*$/, '\nUse `memos_skill` with action `search` and a shorter `query` for a more targeted search.')
-    .slice(0, 12000);
+function recallContext(hits = []) {
+  const lines = [];
+  let length = 0;
+  for (const hit of hits) {
+    const { refKind, refId, snippet } = hit;
+    if (typeof refId !== 'string' || !idPattern.test(refId) || typeof snippet !== 'string') continue;
+    const kind = refKind === 'experience' ? 'policy' : refKind === 'world-model' ? 'world_model' : refKind;
+    let args;
+    if (kind === 'skill') args = { action: 'invoke', skillId: refId };
+    else if (kind === 'episode') args = { action: 'timeline', episodeId: refId };
+    else if (['trace', 'policy', 'world_model'].includes(kind)) args = { action: 'inspect', kind, id: refId };
+    else continue;
+    let excerpt = snippet.replace(/\n→ call `memos_(?:skill_get|timeline|get)\([^\r\n]*`[^\r\n]*$/, '').trim();
+    if (kind === 'skill') {
+      const [name, description] = excerpt.split(/\r?\n/, 2);
+      excerpt = name.startsWith('Name: ') && description?.startsWith('Description: ') ? name + '\n' + description : name;
+    }
+    const quoted = JSON.stringify(redactText(excerpt, 1000)).replace(/[<>\u0085\u2028\u2029]/g, char => '\\u' + char.charCodeAt(0).toString(16).padStart(4, '0'));
+    const entry = `[${kind} ${refId}] 历史摘录 ${quoted}\n按需查看 memos_skill(${JSON.stringify(args)})`;
+    if (length + entry.length + 2 > 12000) break;
+    lines.push(entry);
+    length += entry.length + 2;
+  }
+  return lines.join('\n\n');
 }
 
 function boundedText(value, limit) {
@@ -230,7 +250,7 @@ function normalizeTool(tool) {
   };
 }
 
-export function createSkillServer({ openEngine, existingScope, token, modelQueue, readDiagnostics, governRecords, getEmbeddingConfig, recoveryConnection, lightweight = false }) {
+export function createSkillServer({ openEngine, existingScope, token, modelQueue, readDiagnostics, readRecall, governRecords, getEmbeddingConfig, recoveryConnection, lightweight = false }) {
   const engines = new Map();
   const readyEngines = new Map();
   const openScope = scope => {
@@ -263,7 +283,7 @@ export function createSkillServer({ openEngine, existingScope, token, modelQueue
       }
       if (req.method === 'GET' && req.url === '/health') {
         res.writeHead(200, { 'Content-Type': 'application/json' })
-          .end(JSON.stringify({ status: 'ok', service: 'pi-desktop-memos-skills', protocolVersion: 2, modelMode: modelQueue ? 'host' : 'manual', lightweight }));
+          .end(JSON.stringify({ status: 'ok', service: 'pi-desktop-memos-skills', protocolVersion: 2, modelMode: modelQueue ? 'host' : 'manual', lightweight, contextualRecall: true }));
         return;
       }
       if (req.method !== 'POST' || !['/v1/skills', '/v1/models'].includes(req.url) || req.headers['content-type'] !== 'application/json') {
@@ -283,7 +303,7 @@ export function createSkillServer({ openEngine, existingScope, token, modelQueue
         if (!modelQueue) throw new RequestError(409, 'Host model mode is disabled');
         if (!["next", "settle", "check"].includes(input?.action)) throw new RequestError(400, "Unknown model operation");
         const result = input.action === "next" ? modelQueue.take() : input.action === "check"
-          ? { pending: modelQueue.isPending(input.id) } : modelQueue.settle(input);
+          ? await modelQueue.check(input.id) : modelQueue.settle(input);
         res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ result }));
         return;
       }
@@ -310,15 +330,20 @@ export function createSkillServer({ openEngine, existingScope, token, modelQueue
         const core = run ? readyEngines.get(scope) : await (existing ?? (await existingScope?.(scope) ? openScope(scope) : null));
         if (!core?.episodeRecovery) throw new RequestError(409, 'Task recovery requires an initialized skill scope');
         const snapshot = core.episodeRecovery.review(args.episodeId);
-        const connection = modelQueue ? null : await recoveryConnection?.(core);
+        const connection = await recoveryConnection?.(core);
         const result = run ? await (async () => {
-          if (!connection || connection.revision !== args.connectionRevision || input.modelMode !== 'manual') {
+          const reviewedHost = !!modelQueue && connection?.mode === 'host' && input.modelMode === 'host' &&
+            validRecoveryReview(input.recoveryReview) && input.recoveryReview.scope === scope;
+          if (!connection || connection.revision !== args.connectionRevision ||
+              (modelQueue ? !reviewedHost : input.modelMode !== 'manual' || input.recoveryReview !== undefined)) {
             throw new RequestError(409, 'Recovery model connection changed or is unavailable');
           }
-          const signal = AbortSignal.any([cancelled.signal, AbortSignal.timeout(230000)]);
+          const signal = AbortSignal.any([cancelled.signal, AbortSignal.timeout(Math.max(1,
+            Math.min(230000, reviewedHost ? input.recoveryReview.expiresAt - Date.now() : 230000)))]);
           const endpoints = new Set(connection.models.filter(model => model.endpoint !== '本机推理').map(model => model.endpoint));
           const checkConnection = async () => (await recoveryConnection(core))?.revision === connection.revision;
-          return core.episodeRecovery.recover(args.episodeId, args.recordRevision, signal, { endpoints, checkConnection });
+          const recover = () => core.episodeRecovery.recover(args.episodeId, args.recordRevision, signal, { endpoints, checkConnection });
+          return reviewedHost ? modelQueue.runReviewed(input.recoveryReview, recover, signal, checkConnection) : recover();
         })() : { ...snapshot, connection: connection ?? null };
         res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ result }));
         return;
@@ -381,20 +406,39 @@ export function createSkillServer({ openEngine, existingScope, token, modelQueue
       if ((modelQueue && input.modelMode !== "host") || (!modelQueue && input.modelMode === "host")) {
         throw new RequestError(409, "Model mode changed; restart the skill engine");
       }
-      if (['start', 'prepare', 'end'].includes(input.action) && input.protocolVersion !== 2) throw new RequestError(409, 'Lifecycle protocol changed; reload the MemOS plugin and restart its skill engine');
-      if (['start', 'prepare', 'end'].includes(input.action) && (input.lightweight === true) !== lightweight) throw new RequestError(409, 'Learning mode changed; restart the skill engine');
-      if (modelQueue && input.action === 'start') {
+      if (['start', 'recall', 'prepare', 'end'].includes(input.action) && input.protocolVersion !== 2) throw new RequestError(409, 'Lifecycle protocol changed; reload the MemOS plugin and restart its skill engine');
+      if (['start', 'recall', 'prepare', 'end'].includes(input.action) && (input.lightweight === true) !== lightweight) throw new RequestError(409, 'Learning mode changed; restart the skill engine');
+      const contextual = input.action === 'recall';
+      if (contextual || (modelQueue && input.action === 'start')) {
         const namespace = { agentKind: agent, profileId: input.scope };
         const turn = startInput({ agent, namespace }, input.args);
-        // The host observes this turn's model after before_agent_start. No core bootstrap or remote embeddings here.
-        const recall = readDiagnostics ? await readDiagnostics(namespace, 'retrieval_debug', { query: turn.userText.slice(0, 512), page: 1, limit: 8 }) : null;
-        const context = (recall?.items ?? []).map(item => {
-          const tool = item.refKind === 'skill'
-            ? `memos_skill({"action":"invoke","skillId":${JSON.stringify(item.refId)}})`
-            : `memos_skill({"action":"inspect","kind":${JSON.stringify(item.refKind)},"id":${JSON.stringify(item.refId)}})`;
-          return `${tool}\n${item.snippet}`;
-        }).join('\n\n').slice(0, 12000);
-        const result = { context, recallMode: 'local_literal', lifecyclePending: true, recallAvailable: !!recall };
+        turn.userText = relevance.recallText(turn.userText);
+        const terms = relevance.recallTerms(turn.userText);
+        // Contextual queries contain prior user text and use only local keyword retrieval.
+        const opened = contextual ? null : readyEngines.get(input.scope);
+        let recall = null;
+        const deadlineAt = Date.now() + 2500;
+        const signal = AbortSignal.any([cancelled.signal, AbortSignal.timeout(2500)]);
+        const recordRecall = packet => packet && {
+          mode: packet.recallMode ?? 'engine',
+          items: packet.snippets.map(({ refKind, refId, title, body, score }) => ({ refKind, refId, title, score, snippet: body })),
+        };
+        if (terms.length && opened?.recallTurn) {
+          try {
+            recall = recordRecall(await opened.recallTurn({ ...turn, deadlineAt, contextHints: { __memosDeferLlmFilterToCaller: true } }, signal));
+          } catch { /* The literal fallback uses the same deadline. */ }
+        }
+        if (terms.length && !recall && readRecall && !signal.aborted) {
+          try { recall = recordRecall(await readRecall(namespace, turn, { signal, deadlineAt, literalOnly: Boolean(opened?.recallTurn), keywordOnly: contextual })); }
+          catch { /* A changing or unavailable database leaves the turn without recall. */ }
+        }
+        const lexical = terms.length && !recall && !readRecall && readDiagnostics ? await readDiagnostics(namespace, 'retrieval_debug', { query: turn.userText.slice(0, 512), page: 1, limit: 8 }) : null;
+        let items = recall?.items ?? lexical?.items ?? [];
+        if (contextual || recall?.mode === 'readonly_keyword' || (recall?.mode ?? 'local_literal') === 'local_literal') {
+          items = items.filter(hit => relevance.matchesRecallTopic(hit, terms, contextual));
+        }
+        const context = recallContext(items);
+        const result = { context, recallFormat: 'quoted-v1', recallMode: recall?.mode ?? 'local_literal', lifecyclePending: true, recallAvailable: Boolean(context) };
         res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ result }));
         return;
       }
@@ -440,8 +484,8 @@ async function launch() {
   // Missing model configuration disables learning, not the read-only browser.
   const pluginDir = fileURLToPath(new URL('.', import.meta.url));
   const runtimeDir = await skillRuntimePath(pluginDir, dir);
-  const cached = await installedSkillRuntime(runtimeDir);
-  await prepareSkillStorage(cached ? runtimeDir : pluginDir);
+  const cached = await installedSkillRuntime(runtimeDir) || await adoptSkillRuntime(pluginDir, runtimeDir);
+  await prepareSkillStorage(cached ? runtimeDir : pluginDir, cached);
   const loader = cached ? await import(pathToFileURL(skillRuntimeLoader(runtimeDir)).href) : null;
   const loadEngine = () => loader ? loader.loadEngine() : import('@memtensor/memos-local-plugin');
   const { bootstrapMemoryCore, loadConfig, DEFAULT_CONFIG } = await loadEngine();
@@ -480,7 +524,15 @@ async function launch() {
     return fresh.revision === active.revision && JSON.stringify(fresh.value) === active.configJson ? fresh : null;
   };
   const governRecords = createSkillGovernance({ engineRoot: dir, loadEngine });
-  const { server, close } = createSkillServer({ token, modelQueue, readDiagnostics, governRecords, lightweight,
+  const readRecall = createSkillRecall({ engineRoot: dir, loadEngine, getConfig: async () => {
+    const current = await loadSettings();
+    if (current.skillLearning !== true || current.skillFollowModel !== followModel || recoverySettings(current) !== settingsRevision) return null;
+    await diagnosticFile(dir, ['config.yaml']);
+    const { value: config, revision } = await readConfig({ configFile });
+    config.algorithm.lightweightMemory.enabled = lightweight;
+    return { config, revision };
+  } });
+  const { server, close } = createSkillServer({ token, modelQueue, readDiagnostics, readRecall, governRecords, lightweight,
     existingScope: async scope => {
       const file = toNamespacedPath(join(dir, 'scopes', scope, 'data', 'memos.db'));
       return (await stat(file).catch(error => {
@@ -490,7 +542,7 @@ async function launch() {
     },
     recoveryConnection: async core => {
       const fresh = await checkedConfig(core);
-      return fresh ? describeRecoveryConnection(fresh.value, fresh.revision) : null;
+      return fresh ? describeRecoveryConnection(fresh.value, fresh.revision, followModel) : null;
     },
     getEmbeddingConfig: async core => (await checkedConfig(core))?.value.embedding ?? null,
     openEngine: async (namespace) => {

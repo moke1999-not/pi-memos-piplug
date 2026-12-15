@@ -12,7 +12,7 @@ import { delimiter, dirname, isAbsolute, join, parse, resolve } from 'node:path'
 import { createRequire } from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { DOCUMENT_LIMITS, DocumentExtractionError, createDocumentExtractor } from './document-converter.mjs';
-import { compatibleSkillLock, installedSkillRuntime, installSkillRuntime, nodeRuntimeId, skillRuntimePath } from './skill-runtime.mjs';
+import { adoptSkillRuntime, compatibleSkillLock, installedSkillRuntime, installSkillRuntime, nodeRuntimeId, skillRuntimePath } from './skill-runtime.mjs';
 
 const BODY_LIMIT = Math.ceil(DOCUMENT_LIMITS.inputBytes / 3) * 4 + 4096;
 const CONFIG_LIMIT = 64 * 1024;
@@ -125,7 +125,6 @@ export async function createManager({
   const restDir = join(managerDir, 'rest');
   const composeFile = join(restDir, 'docker', 'docker-compose.yml');
   const managedCompose = join(managerDir, 'compose.json');
-  const python = env.MEMOS_PYTHON || 'python';
   const restControlCompose = join(managerDir, 'compose-control.json');
   const envFile = join(managerDir, 'rest.env');
   const documentEnv = join(managerDir, 'document-python');
@@ -237,6 +236,24 @@ export async function createManager({
   async function available(name) {
     try { return (await command(name, ['--version'], managerDir, 'manager', 2000)).ok; }
     catch { return false; }
+  }
+
+  // Windows may expose only the Microsoft Store stub as `python`; probe real interpreters before creating the venv.
+  async function resolvePython() {
+    const candidates = env.MEMOS_PYTHON ? [[env.MEMOS_PYTHON]] : [['uv', 'python', 'find'], ['python3'], ['python'], ['py', '-3']];
+    for (const candidate of candidates) {
+      let [executable, ...args] = candidate;
+      try {
+        if (executable === 'uv') {
+          const found = await command('uv', ['python', 'find'], managerDir, 'install', 15000, true);
+          const path = found.ok && found.output.trim().split(/\r?\n/).at(-1).trim();
+          if (!path) continue;
+          executable = path; args = [];
+        }
+        if ((await command(executable, [...args, '-I', '-c', 'import venv, ensurepip'], managerDir, 'install', 15000)).ok) return [executable, ...args];
+      } catch {}
+    }
+    return null;
   }
   async function dockerTarget() {
     const inspect = await command('docker', ['context', 'inspect', '--format', '{{.Endpoints.docker.Host}}'], managerDir, 'rest', 2000, true);
@@ -356,7 +373,7 @@ export async function createManager({
   }
   async function reuseLegacySkillDependencies(sourceDir = pluginDir) {
     if (!runtimeDir) return false;
-    if (await installedSkillRuntime(runtimeDir)) return true;
+    if (await installedSkillRuntime(runtimeDir) || await adoptSkillRuntime(pluginDir, runtimeDir)) return true;
     sourceDir = resolve(sourceDir);
     const modules = join(sourceDir, 'node_modules');
     if (!await checkedPath(join(modules, '@memtensor/memos-local-plugin/package.json')) ||
@@ -371,8 +388,9 @@ export async function createManager({
     return true;
   }
   async function skillInstalled() {
-    return Boolean(await checkedPath(join(pluginDir, 'skill-engine.mjs')) &&
-      (await installedSkillRuntime(runtimeDir) || await checkedPath(join(pluginDir, 'node_modules/@memtensor/memos-local-plugin/package.json'))));
+    if (!await checkedPath(join(pluginDir, 'skill-engine.mjs'))) return false;
+    return Boolean(await installedSkillRuntime(runtimeDir) || await adoptSkillRuntime(pluginDir, runtimeDir) ||
+      await checkedPath(join(pluginDir, 'node_modules/@memtensor/memos-local-plugin/package.json')));
   }
   function requireIdle() {
     if (closing) fail(503, 'manager_closing');
@@ -411,7 +429,13 @@ export async function createManager({
         await manageRest(job);
       } else if (job.component === 'documents') {
         job.step = 'python_venv';
-        if (!(await command(python, ['-I', '-m', 'venv', '--copies', documentEnv], managerDir, 'install')).ok) fail(503, 'python_venv_failed');
+        const python = await resolvePython();
+        if (!python) fail(503, 'python_not_found');
+        const [executable, ...args] = python;
+        if (!(await command(executable, [...args, '-I', '-m', 'venv', '--copies', documentEnv], managerDir, 'install')).ok) {
+          await fs.rm(documentEnv, { recursive: true, force: true }).catch(() => {});
+          fail(503, 'python_venv_failed');
+        }
         await checkedPath(documentPython);
         job.step = 'install_parsers';
         if (!(await command(documentPython, ['-I', '-m', 'pip', '--isolated', 'install', '--cache-dir', join(tmpDir, 'pip'), '-r', join(pluginDir, 'requirements-documents.txt')], managerDir, 'install')).ok) fail(503, 'document_install_failed');

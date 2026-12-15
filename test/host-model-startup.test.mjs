@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { createRequire } from 'node:module';
 import { once } from 'node:events';
 import { copyFile, cp, mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
-import { join } from 'node:path';
+import { join, toNamespacedPath } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import test from 'node:test';
 import { prepareSkillStorage } from '../prepare-engine.mjs';
 import { createManager } from '../memos-manager.mjs';
@@ -29,7 +31,7 @@ test('real pinned engine starts in host mode without YAML and preserves existing
     const dir = join(root, 'profile/plugins/data/local.memos');
     await mkdir(plugin); await mkdir(join(dir, 'skill-engine'), { recursive: true });
     await mkdir(join(plugin, 'vendor'));
-    for (const file of ['skill-engine.mjs', 'skill-diagnostics.mjs', 'skill-governance.mjs', 'skill-governance-store.mjs', 'skill-embedding-maintenance.mjs', 'skill-recovery.mjs', 'skill-scope.cjs', 'engine-source.json', 'vendor/memos-local-3a16e5fe3048.tgz', 'host-model-queue.mjs', 'prepare-engine.mjs', 'skill-runtime.mjs', 'package.json', 'package-lock.json']) {
+    for (const file of ['skill-engine.mjs', 'skill-recall.mjs', 'skill-relevance.cjs', 'skill-recall-storage.mjs', 'skill-diagnostics.mjs', 'skill-governance.mjs', 'skill-governance-store.mjs', 'skill-embedding-maintenance.mjs', 'skill-recovery.mjs', 'skill-scope.cjs', 'engine-source.json', 'vendor/memos-local-3a16e5fe3048.tgz', 'host-model-queue.mjs', 'prepare-engine.mjs', 'skill-runtime.mjs', 'package.json', 'package-lock.json']) {
       await copyFile(fileURLToPath(new URL('../' + file, import.meta.url)), join(plugin, file));
     }
     if (manual) {
@@ -105,6 +107,37 @@ test('real pinned engine starts in host mode without YAML and preserves existing
       const list = await post('/v1/skills', { scope: 'a'.repeat(64), action: 'list', args: {}, modelMode: 'host' });
       assert.equal(list.status, 200, log.slice(-2000));
       assert.deepEqual(await list.json(), { result: [] });
+      if (!manual) {
+        const requireEngine = createRequire(join(engineRoot, 'package.json'));
+        const memos = await import(pathToFileURL(requireEngine.resolve('@memtensor/memos-local-plugin')));
+        const scope = 'a'.repeat(64), data = join(dir, 'skill-engine/scopes', scope, 'data');
+        await mkdir(data, { recursive: true });
+        const file = join(data, 'memos.db');
+        const db = memos.openDb({ filepath: toNamespacedPath(file), agent: 'pi-desktop' }); memos.runMigrations(db);
+        db.raw.prepare(`INSERT INTO skills (id, owner_agent_kind, owner_profile_id, name, status, invocation_guide, eta, created_at, updated_at)
+          VALUES ('sk_boot', 'pi-desktop', ?, 'Citrus startup reference', 'active', 'Keep fruit cool.', 0.9, ?, ?)`).run(scope, Date.now(), Date.now());
+        db.close();
+        const hash = async () => createHash('sha256').update(await readFile(file)).digest('hex');
+        const before = await hash();
+        assert.deepEqual(await readdir(data), ['memos.db']);
+        const response = await post('/v1/skills', { protocolVersion: 2, scope, action: 'start', modelMode: 'host', args: {
+          sessionId: 'synthetic-boot-session', turnKey: 'synthetic-boot-turn', ts: Date.now(), userText: 'Citrus',
+        } });
+        assert.equal(response.status, 200);
+        const result = (await response.json()).result;
+        assert.equal(result.recallMode, 'readonly_keyword'); assert.match(result.context, /sk_boot/);
+        const topicResult = async userText => {
+          const reply = await post('/v1/skills', { protocolVersion: 2, scope, action: 'recall', modelMode: 'host', args: {
+            sessionId: 'synthetic-boot-session', turnKey: 'synthetic-boot-turn', ts: Date.now(), userText,
+          } });
+          assert.equal(reply.status, 200);
+          return (await reply.json()).result;
+        };
+        assert.match((await topicResult('Citrus startup')).context, /sk_boot/);
+        assert.equal((await topicResult('Citrus fonts')).context, '');
+        assert.equal(result.episodeId, undefined); assert.equal(await hash(), before);
+        assert.deepEqual(await readdir(data), ['memos.db']);
+      }
       const models = await post('/v1/models', { action: 'next' }); assert.deepEqual(await models.json(), { result: null });
       assert.equal(await readFile(config, 'utf8').catch(() => null), manual ? yaml : null);
       assert.doesNotMatch(log, /not-a-host-credential/);

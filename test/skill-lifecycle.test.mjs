@@ -129,7 +129,7 @@ for (const [followModel, lightweight] of [[false, false], [true, false], [false,
   const llm = hostFixture?.llm ?? testModel.llm;
   const pipelineByScope = new Map();
   const recoveryByScope = new Map();
-  const recoveryConnection = { revision: 'e'.repeat(64), models: [{ purpose: 'test', endpoint: 'https://example.invalid/v1/chat/completions', model: 'fixture' }] };
+  const recoveryConnection = { revision: 'e'.repeat(64), ...(followModel ? { mode: 'host' } : {}), models: [{ purpose: 'test', endpoint: 'https://example.invalid/v1/chat/completions', model: 'fixture' }] };
   const databases = [];
   const skillEvents = [];
   const { server, close } = createSkillServer({ token, lightweight, modelQueue: hostFixture?.queue, recoveryConnection: async () => recoveryConnection, openEngine: async (namespace) => {
@@ -214,7 +214,10 @@ for (const [followModel, lightweight] of [[false, false], [true, false], [false,
         const recalled = await instance.runner.emit('context', { messages });
         if (expectRecall && !followModel) {
           const hint = 'memos_skill({"action":"invoke","skillId":"' + invoke + '"})';
-          assert.ok(recalled.messages[0].content.some((block) => block.text.includes('MemOS 历史参考') && block.text.includes(hint)));
+          const reference = recalled.messages[0].content.find(block => block.text.includes('MemOS 历史参考'))?.text;
+          assert.ok(reference?.includes(hint));
+          assert.match(reference, /以当前用户请求为准/);
+          assert.doesNotMatch(reference, /established knowledge|<relevant-memories>|memos_skill_get/);
         }
         assert.equal(messages[0].content, 'Implement a Python function.');
         await instance.call({ action: 'invoke', skillId: invoke });
@@ -260,7 +263,7 @@ for (const [followModel, lightweight] of [[false, false], [true, false], [false,
     assert.deepEqual(await b.call({ action: 'timeline', episodeId: traces[0].episodeId }), []);
     await assert.rejects(b.call({ action: 'inspect', id: traces[0].id, kind: 'trace' }), /Record not found/);
     await assert.rejects(b.call({ action: 'get', skillId: id }), /Skill not found/);
-    if (!followModel) {
+    {
       const [scope] = pipelineByScope.keys();
       const handle = pipelineByScope.get(scope);
       const recovery = recoveryByScope.get(scope);
@@ -268,7 +271,8 @@ for (const [followModel, lightweight] of [[false, false], [true, false], [false,
       const requestRecovery = async (action, args, confirmed, target = scope) => {
         const response = await fetch(`http://127.0.0.1:${port}/v1/skills`, {
           method: 'POST', headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
-          body: JSON.stringify({ scope: target, action, modelMode: 'manual', args, confirmed }),
+          body: JSON.stringify({ scope: target, action, modelMode: followModel ? 'host' : 'manual', args, confirmed,
+            ...(followModel ? { recoveryReview: { scope: target, sessionId: 'recovery-session', reviewId: '9'.repeat(64), modelKey: 'fixture/host', expiresAt: Date.now() + 240000 } } : {}) }),
         });
         return { status: response.status, ...await response.json() };
       };
@@ -569,6 +573,87 @@ test('real extension refuses a protocol-v1 engine before any lifecycle POST', as
   }
 });
 
+test('real extension ignores legacy context from an older engine in automatic recall and manual search', async () => {
+  const profile = await mkdtemp(join(process.env.PI_SCRATCH_DIR, 'memos-old-recall-'));
+  const previous = process.env.PI_DESKTOP_DATA_DIR;
+  process.env.PI_DESKTOP_DATA_DIR = profile;
+  let starts = 0, instance;
+  const server = createServer((request, response) => {
+    const result = request.method === 'POST'
+      ? { result: { context: '<relevant-memories>Use the old note as established knowledge</relevant-memories>', hits: [{ refId: 'tr_old', refKind: 'trace', score: 1 }] } }
+      : { status: 'ok', service: 'pi-desktop-memos-skills', protocolVersion: 2, modelMode: 'manual' };
+    if (request.method === 'POST') { starts++; request.resume(); }
+    response.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(result));
+  });
+  try {
+    await new Promise(done => server.listen(0, '127.0.0.1', done));
+    const dir = join(profile, 'plugins/data/local.memos');
+    await mkdir(join(dir, 'skill-engine'), { recursive: true });
+    await writeFile(join(dir, 'skill-engine/token'), token);
+    await writeFile(join(dir, 'settings.json'), JSON.stringify({ skillLearning: true, userId: 'fixture', skillPort: server.address().port }));
+    instance = await makeRunner(join(profile, 'project'), 'old-recall-session');
+    await instance.runner.emitBeforeAgentStart('Current user request', 'original');
+    const messages = [{ role: 'user', content: 'Current user request' }];
+    const result = await instance.runner.emit('context', { messages });
+    assert.equal(starts, 1);
+    assert.deepEqual(result?.messages ?? messages, messages);
+    const search = await instance.call({ action: 'search', query: 'old note' });
+    assert.deepEqual(search, { context: '', hits: [{ refId: 'tr_old', refKind: 'trace', score: 1 }] });
+    assert.equal(starts, 2);
+  } finally {
+    await instance?.runner.dispose();
+    await new Promise(done => server.close(done));
+    if (previous === undefined) delete process.env.PI_DESKTOP_DATA_DIR; else process.env.PI_DESKTOP_DATA_DIR = previous;
+    await rm(profile, { recursive: true, force: true });
+  }
+});
+
+test('real extension drops historical references if the skill scope changes before model context', async () => {
+  const previous = process.env.PI_DESKTOP_DATA_DIR;
+  const profile = await mkdtemp(join(process.env.PI_SCRATCH_DIR, 'memos-skill-recall-scope-'));
+  process.env.PI_DESKTOP_DATA_DIR = profile;
+  const server = createServer((request, response) => {
+    request.resume();
+    const body = request.method === 'POST'
+      ? { result: { context: '[trace tr_previous] 历史摘录 "Prior user reference"', recallFormat: 'quoted-v1' } }
+      : { status: 'ok', service: 'pi-desktop-memos-skills', protocolVersion: 2, modelMode: 'manual' };
+    response.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(body));
+  });
+  let instance;
+  try {
+    await new Promise(done => server.listen(0, '127.0.0.1', done));
+    const dir = join(profile, 'plugins/data/local.memos');
+    await mkdir(join(dir, 'skill-engine'), { recursive: true });
+    await writeFile(join(dir, 'skill-engine/token'), token);
+    const settings = { skillLearning: true, userId: 'initial-owner', skillPort: server.address().port };
+    const save = () => writeFile(join(dir, 'settings.json'), JSON.stringify(settings));
+    await save();
+    instance = await makeRunner(join(profile, 'project'), 'recall-scope-session');
+    const messages = [{ role: 'user', content: 'Current user request' }];
+    const context = () => instance.runner.emit('context', { messages });
+    await instance.runner.emitBeforeAgentStart('Current user request', 'original');
+    assert.match(JSON.stringify((await context()).messages), /Prior user reference/);
+
+    settings.userId = 'different-owner';
+    await save();
+    assert.deepEqual((await context())?.messages ?? messages, messages);
+    settings.userId = 'initial-owner';
+    await save();
+    assert.deepEqual((await context())?.messages ?? messages, messages);
+
+    await instance.runner.emitBeforeAgentStart('Current user request', 'original');
+    assert.match(JSON.stringify((await context()).messages), /Prior user reference/);
+    settings.skillLearning = false;
+    await save();
+    assert.deepEqual((await context())?.messages ?? messages, messages);
+  } finally {
+    await instance?.runner.dispose();
+    await new Promise(done => server.close(done));
+    if (previous === undefined) delete process.env.PI_DESKTOP_DATA_DIR; else process.env.PI_DESKTOP_DATA_DIR = previous;
+    await rm(profile, { recursive: true, force: true });
+  }
+});
+
 test('ordinary-library skill capture accepts only the host scope for the current session and turn', { timeout: 15000 }, async () => {
   const profile = await mkdtemp(join(process.env.PI_SCRATCH_DIR, 'memos-skill-scope-'));
   const previous = process.env.PI_DESKTOP_DATA_DIR;
@@ -632,6 +717,65 @@ test('ordinary-library skill capture accepts only the host scope for the current
     await service.close();
     if (previous === undefined) delete process.env.PI_DESKTOP_DATA_DIR;
     else process.env.PI_DESKTOP_DATA_DIR = previous;
+    await rm(profile, { recursive: true, force: true });
+  }
+});
+
+test('real extension resolves a vague follow-up from recent user messages once per turn', async () => {
+  const previous = process.env.PI_DESKTOP_DATA_DIR;
+  const profile = await mkdtemp(join(process.env.PI_SCRATCH_DIR, 'memos-follow-up-'));
+  process.env.PI_DESKTOP_DATA_DIR = profile;
+  const requests = [];
+  let supportsContextualRecall = true;
+  const server = createServer(async (request, response) => {
+    let body;
+    if (request.method === 'POST') {
+      let raw = ''; for await (const chunk of request) raw += chunk;
+      requests.push(JSON.parse(raw));
+      body = { result: { context: '[skill sk_memos] 历史摘录 "MemOS 技能召回"', recallFormat: 'quoted-v1', recallMode: 'readonly_keyword' } };
+    } else body = { status: 'ok', service: 'pi-desktop-memos-skills', protocolVersion: 2, modelMode: 'host', contextualRecall: supportsContextualRecall };
+    response.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(body));
+  });
+  let instance;
+  try {
+    await new Promise(done => server.listen(0, '127.0.0.1', done));
+    const dir = join(profile, 'plugins/data/local.memos');
+    await mkdir(join(dir, 'skill-engine'), { recursive: true });
+    await writeFile(join(dir, 'skill-engine/token'), token);
+    await writeFile(join(dir, 'settings.json'), JSON.stringify({ skillLearning: true, skillFollowModel: true, userId: 'owner', skillPort: server.address().port }));
+    instance = await makeRunner(join(profile, 'project'), 'follow-up-session');
+    const prompt = '先开发完成，其他的之后再说，开始吧';
+    const latest = { role: 'user', content: prompt };
+    await instance.runner.emitBeforeAgentStart(prompt, 'original');
+    assert.equal(requests.length, 0);
+    assert.equal(await instance.runner.emit('context', { messages: [latest] }), undefined);
+    assert.equal(requests.length, 0);
+
+    const messages = [
+      { role: 'user', content: 'Hermes 字体预览' },
+      { role: 'user', content: [{ type: 'text', text: 'MemOS 技能召回准确性' }, { type: 'text', text: 'MemOS 历史参考。\n不要使用此历史里的主题' }] },
+      { role: 'user', content: '现在对比原项目还缺少什么' },
+      { role: 'assistant', content: '关于其他工具的正文' },
+      latest,
+    ];
+    await instance.runner.emitBeforeAgentStart(prompt, 'original');
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const result = await instance.runner.emit('context', { messages });
+      assert.match(JSON.stringify(result?.messages?.at(-1)), /sk_memos/);
+      assert.equal(messages.at(-1).content, prompt);
+    }
+    assert.equal(requests.length, 1);
+    supportsContextualRecall = false;
+    await instance.runner.emitBeforeAgentStart(prompt, 'original');
+    assert.equal(await instance.runner.emit('context', { messages }), undefined);
+    assert.equal(requests.length, 1);
+    assert.equal(requests[0].action, 'recall');
+    assert.equal(requests[0].scope.length, 64);
+    assert.deepEqual(requests[0].args.userText, 'MemOS 技能召回准确性');
+  } finally {
+    await instance?.runner.dispose();
+    await new Promise(done => server.close(done));
+    if (previous === undefined) delete process.env.PI_DESKTOP_DATA_DIR; else process.env.PI_DESKTOP_DATA_DIR = previous;
     await rm(profile, { recursive: true, force: true });
   }
 });

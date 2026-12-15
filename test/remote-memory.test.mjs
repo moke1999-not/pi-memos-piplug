@@ -84,6 +84,50 @@ test('skill maintenance checks the panel revision and forwards the reviewed embe
   assert.deepEqual(f.network[0].args, { mode: 'rebuild', expectedRevision: input.embeddingRevision });
 });
 
+test('panel host recovery binds the reviewed connection to a single task and keeps old hosts disabled', async t => {
+  const f = await fixture(t);
+  await mkdir(join(f.directory, 'skill-engine'));
+  await writeFile(join(f.directory, 'skill-engine', 'token'), 'a'.repeat(64));
+  f.settings.skillLearning = true; f.settings.skillFollowModel = true;
+  const snapshot = { episodeId: 'task', revision: 'b'.repeat(64), traceCount: 1, canRecover: true,
+    connection: { mode: 'host', revision: 'c'.repeat(64), models: [{ purpose: '嵌入', model: 'synthetic', endpoint: 'https://embedding.example.test/v1/embeddings' }] } };
+  f.pi.net.fetch = async request => {
+    const body = JSON.parse(request.body); f.network.push(body);
+    return json({ result: body.action === 'recovery_review' ? snapshot : { lastAttempt: { status: 'scored' } } });
+  };
+  assert.equal((await f.panel('memos.skills', { action: 'recovery_review', episodeId: 'task' })).connection, null);
+  let previews = 0;
+  f.pi.agent.reviewCompletion = async input => {
+    previews++; assert.equal(input.sessionId, 'a');
+    return { protocolVersion: 1, revision: 'd'.repeat(64), sessionId: 'a', modelKey, providerName: 'Synthetic', endpoint: 'https://models.example.test/v1', expiresAt: Date.now() + 240000 };
+  };
+  const reviewed = await f.panel('memos.skills', { action: 'recovery_review', episodeId: 'task' });
+  assert.equal(previews, 1); assert.equal(f.models.length, 0);
+  assert.equal(reviewed.connection.models.length, 2);
+  const run = { action: 'recovery_run', episodeId: 'task', recordRevision: snapshot.revision, connectionRevision: reviewed.connection.revision };
+  await assert.rejects(f.panel('memos.skills', run), /确认/);
+  assert.equal(f.network.filter(row => row.action === 'recovery_run').length, 0);
+  async function finish(jobId) {
+    let job;
+    for (let i = 0; i < 30; i++) {
+      job = await f.panel('memos.modelResult', { id: jobId });
+      if (job.state !== 'pending') return job;
+      await new Promise(resolve => setTimeout(resolve, 5));
+    }
+    assert.fail('Unfinished recovery fixture');
+  }
+  const job = await finish((await f.panel('memos.skills', { ...run, confirmed: true })).jobId);
+  assert.equal(job.state, 'completed');
+  const [sent] = f.network.filter(row => row.action === 'recovery_run');
+  assert.equal(sent.args.connectionRevision, snapshot.connection.revision);
+  assert.equal(sent.recoveryReview.reviewId, 'd'.repeat(64));
+  assert.equal(sent.recoveryReview.sessionId, 'a');
+  assert.equal(sent.recoveryReview.scope, sent.scope);
+  const repeated = await finish((await f.panel('memos.skills', { ...run, confirmed: true })).jobId);
+  assert.equal(repeated.state, 'failed');
+  assert.equal(f.network.filter(row => row.action === 'recovery_run').length, 1);
+});
+
 test('REST opt-in stays separate from local reads and writes, and a pulled page requires a second approval', async t => {
   const f = await fixture(t);
   const saved = await saveRemoteConfig(f.pi, config);

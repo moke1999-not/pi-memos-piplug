@@ -43,7 +43,7 @@ export function hostLifecycleFixture(memos, responses) {
             ? await responses.completeJson(request.input.messages, options)
             : await responses.complete(request.input.messages, options);
           const text = result.raw ?? result.text;
-          const settled = await call({ action: 'settle', id: job.id, modelKey: job.route.modelKey, text });
+          const settled = await call({ action: 'settle', id: job.id, modelKey: (job.recoveryReview ?? job.route).modelKey, text });
           assert.equal(settled.accepted, true);
         }
       })().catch(error => { errors.push(error.stack); queue.close(); });

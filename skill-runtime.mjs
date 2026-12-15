@@ -1,6 +1,7 @@
+import { constants } from 'node:fs';
 import { createHash } from 'node:crypto';
-import { copyFile, lstat, mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
-import { dirname, join } from 'node:path';
+import { copyFile, cp, lstat, mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { basename, dirname, join } from 'node:path';
 import { prepareSkillStorage } from './prepare-engine.mjs';
 
 const requiredPackages = ['@memtensor/memos-local-plugin', '@huggingface/transformers', 'yaml', 'better-sqlite3'];
@@ -14,8 +15,10 @@ export const nodeRuntimeId = [process.platform, process.arch, process.versions.m
 
 async function dependencyLock(pluginDir) {
   const lock = JSON.parse(await readFile(join(pluginDir, 'package-lock.json'), 'utf8'));
+  const root = lock?.packages?.[''];
+  if (!root || typeof root !== 'object' || Array.isArray(root)) throw new SyntaxError('Invalid skill dependency lock');
   delete lock.version;
-  delete lock.packages[''].version;
+  delete root.version;
   return lock;
 }
 
@@ -24,21 +27,60 @@ export async function compatibleSkillLock(pluginDir, sourceDir) {
     const [current, previous] = await Promise.all([dependencyLock(pluginDir), dependencyLock(sourceDir)]);
     return JSON.stringify(current) === JSON.stringify(previous);
   } catch (error) {
-    if (error.code === 'ENOENT') return false;
+    if (error.code === 'ENOENT' || error instanceof SyntaxError) return false;
     throw error;
   }
 }
 
 export async function skillRuntimePath(pluginDir, skillDir, runtimeId = nodeRuntimeId) {
   if (!/^[a-z0-9]+-[a-z0-9]+-\d+$/.test(runtimeId)) throw new Error('Invalid Node runtime identity');
-  // Plugin releases can share the same dependency graph and compatibility patch.
+  // Patches are applied in place at start, so only the dependency graph and the pinned engine artifact key the directory.
   const lock = await dependencyLock(pluginDir);
   const digest = createHash('sha256').update(JSON.stringify(lock)).update(imports)
-    .update(await readFile(join(pluginDir, 'prepare-engine.mjs')))
-    .update(await readFile(join(pluginDir, 'skill-governance.mjs')))
-    .update(await readFile(join(pluginDir, 'skill-recovery.mjs')))
     .update(await readFile(join(pluginDir, 'engine-source.json'))).digest('hex').slice(0, 24);
   return join(skillDir, 'runtime', runtimeId + '-' + digest);
+}
+
+async function hasEngineArtifact(candidate, source) {
+  const artifact = await readFile(join(candidate, source.artifact)).catch(error => { if (error.code === 'ENOENT') return null; throw error; });
+  return Boolean(artifact) && artifact.length === source.artifactBytes &&
+    createHash('sha256').update(artifact).digest('hex') === source.artifactSha256;
+}
+
+// A complete runtime built from the same pinned artifact can serve a release that only changed compatibility patches.
+export async function findReusableSkillRuntime(pluginDir, directory) {
+  if (!directory) return null;
+  const parent = dirname(directory), prefix = basename(directory).split('-').slice(0, 3).join('-') + '-';
+  const source = JSON.parse(await readFile(join(pluginDir, 'engine-source.json'), 'utf8'));
+  const names = await readdir(parent).catch(error => { if (error.code === 'ENOENT') return []; throw error; });
+  for (const name of names) {
+    if (name.startsWith('.') || name === basename(directory) || !name.startsWith(prefix)) continue;
+    const candidate = join(parent, name);
+    if (!(await stat(candidate))?.isDirectory() || !await installedSkillRuntime(candidate)) continue;
+    if (await compatibleSkillLock(pluginDir, candidate) && await hasEngineArtifact(candidate, source)) return candidate;
+  }
+  return null;
+}
+
+export async function adoptSkillRuntime(pluginDir, directory, prepare = prepareSkillStorage) {
+  if (await installedSkillRuntime(directory)) return true;
+  const candidate = await findReusableSkillRuntime(pluginDir, directory);
+  if (!candidate) return false;
+  const staging = await mkdtemp(join(dirname(directory), '.adopt-'));
+  try {
+    // Keep the previous runtime available while the copy is patched and validated.
+    await cp(candidate, staging, { recursive: true, verbatimSymlinks: true, mode: constants.COPYFILE_FICLONE });
+    if (!await compatibleSkillLock(pluginDir, staging)) return false;
+    await prepare(staging, true);
+    if (!await installedSkillRuntime(staging)) return false;
+    await rename(staging, directory);
+    return true;
+  } catch {
+    // Another caller may have published a complete runtime while we were preparing the copy.
+    return installedSkillRuntime(directory);
+  } finally {
+    await rm(staging, { recursive: true, force: true, maxRetries: 2, retryDelay: 25 });
+  }
 }
 
 async function stat(path) {

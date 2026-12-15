@@ -381,15 +381,18 @@ function decorate(read, table, row, thresholds) {
   }
   return item;
 }
-function lexical(read, args) {
+function lexical(read, args, recall = false) {
   // Local substring diagnostics, not an emulation of vector/MMR/LLM retrieval.
   if (args.sinceId !== undefined) throw new DiagnosticsError(400, 'Lexical diagnostics use page or sinceTimestamp, not sinceId');
   const sources = [['traces', 'trace', ['summary', 'user_text', 'agent_text'], 'ts'], ['policies', 'policy', ['title', 'trigger', 'procedure'], 'updated_at'], ['world_model', 'world_model', ['title', 'body'], 'updated_at'], ['skills', 'skill', ['name'], 'updated_at']];
   const selects = [], params = [];
   for (const [table, kind, fields, time] of sources) {
     const columns = read.cols(table), available = fields.filter(field => columns.has(field));
+    if (recall && (!columns.has('owner_agent_kind') || !columns.has('owner_profile_id'))) continue;
     if (!available.length) continue;
     const filter = read.where(table);
+    if (recall && columns.has('owner_workspace_id')) filter.clauses.push('owner_workspace_id IS NULL');
+    if (recall && columns.has('status')) filter.clauses.push("status <> 'archived'");
     filter.clauses.push('(' + available.map(field => `instr(lower(COALESCE("${field}", '')), lower(?)) > 0`).join(' OR ') + ')');
     filter.params.push(...available.map(() => args.query.trim()));
     if (args.sinceTimestamp !== undefined) {
@@ -403,6 +406,16 @@ function lexical(read, args) {
   const total = union ? read.db.prepare(`SELECT COUNT(*) AS n FROM (${union})`).get(...params).n : 0;
   const found = union ? read.db.prepare(`SELECT * FROM (${union}) ORDER BY ref_kind, ref_id LIMIT ? OFFSET ?`).all(...params, args.limit, args.offset) : [];
   return pageResult(args, total, found.map((row, index) => ({ refId: redactText(row.ref_id, 180), refKind: row.ref_kind, rank: args.offset + index + 1, score: null, reason: 'literal_substring_match', reasonKnown: true, snippet: redactText(row.snippet, 2000) })), { status: 'ok', readOnly: true, mode: 'lexical', query: redactText(args.query, 512), nextCursor: null, note: 'Deterministic local case-insensitive substring matches, ordered by kind/id. Scores, vector ranks, MMR and LLM reasons are not known; this is not production retrieval.' });
+}
+
+export async function readLiteralSkillRecall(file, namespace, query) {
+  const { DatabaseSync } = await import('node:sqlite');
+  const db = new DatabaseSync(file, { readOnly: true, allowExtension: false });
+  try {
+    db.exec('PRAGMA query_only = ON; PRAGMA trusted_schema = OFF;');
+    const args = validateDiagnosticsArgs('retrieval_debug', { query: query.slice(0, 512), page: 1, limit: 8 });
+    return lexical(reader(db, namespace), args, true).items;
+  } finally { db.close(); }
 }
 
 export function createSkillDiagnostics({ engineRoot, getConfig = async () => null, openDatabase } = {}) {

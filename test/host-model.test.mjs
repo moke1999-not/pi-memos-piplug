@@ -9,6 +9,7 @@ import test from 'node:test';
 import { createHostModelQueue, validModelRoute } from '../host-model-queue.mjs';
 import { createSkillServer } from '../skill-engine.mjs';
 import { prepareSkillStorage } from '../prepare-engine.mjs';
+const { createHostRecovery } = createRequire(import.meta.url)('../host-recovery.cjs');
 
 const entry = new URL('../host-model.cjs', import.meta.url);
 const workerSource = await readFile(entry, 'utf8');
@@ -37,7 +38,7 @@ async function workerFixture(t) {
         assert.equal(service, 'models');
         requests.push(request);
         if (request.action === 'next') { await state.beforeNext?.(); return queue.take(); }
-        if (request.action === 'check') { await state.beforeCheck?.(); return { pending: queue.isPending(request.id) }; }
+        if (request.action === 'check') { await state.beforeCheck?.(); return queue.check(request.id); }
         delivered.push(request);
         if (state.failSettle) throw new Error('private transport detail');
         return queue.settle(request);
@@ -45,18 +46,20 @@ async function workerFixture(t) {
     },
   };
   runInNewContext(workerSource, sandbox);
-  worker = sandbox.module.exports.createHostModelWorker({
+  const pi = {
     plugin: { getSettings: async () => settings, getDataPath: async () => dir },
     agent: { async complete(request) {
       input.push(request);
       if (state.failComplete) throw new Error('private credential/provider detail');
       return { modelKey: request.modelKey, text: 'controlled response', usage: { inputTokens: 3, outputTokens: 2 } };
-    } },
-  });
+    }, async reviewCompletion({ sessionId }) { return { protocolVersion: 1, revision: 'b'.repeat(64), sessionId, modelKey: 'account-a/vendor/model', providerName: 'Synthetic', endpoint: 'https://models.example.test/v1', expiresAt: Date.now() + 240000 }; } },
+  };
+  const recovery = createHostRecovery(pi);
+  worker = sandbox.module.exports.createHostModelWorker(pi, recovery);
   worker.start();
   await new Promise(setImmediate);
   t.after(() => worker.stop());
-  return { dir, queue, worker, settings, state, input, delivered, requests, timers,
+  return { dir, queue, worker, settings, state, input, delivered, requests, timers, recovery,
     readRoute: sandbox.module.exports.readModelRoute };
 }
 
@@ -256,4 +259,38 @@ test("host callback records the exact model route without adding prompt text", a
   await sandbox.module.exports.onModelContext(route("aborted"), { signal: AbortSignal.abort() });
   assert.equal(await f.readRoute(f.dir, "session-aborted"), undefined);
   await sandbox.module.exports.onUnload();
+});
+
+test('recovery worker sends only within its approval and discards cancelled or stale results', async t => {
+  for (const mode of ['success', 'unapproved', 'config-before', 'config-after', 'cancel-after']) await t.test(mode, async t => {
+    const f = await workerFixture(t);
+    let configCurrent = true;
+    const snapshot = { episodeId: 'task', revision: 'c'.repeat(64), canRecover: true,
+      connection: { mode: 'host', revision: 'd'.repeat(64), models: [] } };
+    const reviewed = await f.recovery.review({ sessionId: 'session-a', scope: 'a'.repeat(64), snapshot, check: async () => {} });
+    const controller = new AbortController();
+    await f.recovery.run({ sessionId: 'session-a', scope: 'a'.repeat(64),
+      args: { episodeId: 'task', recordRevision: snapshot.revision, connectionRevision: reviewed.connection.revision },
+      signal: controller.signal, check: async () => {} }, async review => {
+      const pending = f.queue.runReviewed(mode === 'unapproved' ? { ...review, reviewId: 'e'.repeat(64) } : review,
+        () => f.queue.complete(prompt), controller.signal, () => configCurrent);
+      const outcome = mode === 'success' ? pending : assert.rejects(pending, /completion failed|cancelled|connection changed/);
+      let checks = 0;
+      f.state.beforeCheck = () => {
+        checks++;
+        if (mode === 'config-before' || mode === 'config-after' && checks === 2) configCurrent = false;
+        if (mode === 'cancel-after' && checks === 2) controller.abort();
+      };
+      await f.worker.pumpOnce();
+      const result = await outcome;
+      if (mode === 'success') {
+        assert.equal(result.text, 'controlled response'); assert.equal(f.input[0].reviewId, 'b'.repeat(64));
+        assert.equal(f.input[0].reviewRequestId, f.delivered[0].id);
+      }
+      assert.equal(f.input.length, ['unapproved', 'config-before'].includes(mode) ? 0 : 1);
+      assert.equal(f.input[0]?.includeSessionContext ?? false, false);
+      f.state.now += 9000; await f.worker.pumpOnce();
+      assert.equal(f.input.length, ['unapproved', 'config-before'].includes(mode) ? 0 : 1);
+    });
+  });
 });

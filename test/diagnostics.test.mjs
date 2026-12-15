@@ -44,7 +44,7 @@ test('skill health authenticates, rejects browser origins and never opens a scop
     }
     const response = await fetch(url, { headers: { Authorization: 'Bearer ' + token } });
     assert.equal(response.status, 200);
-    assert.deepEqual(await response.json(), { status: "ok", service: "pi-desktop-memos-skills", protocolVersion: 2, modelMode: "manual", lightweight: false });
+    assert.deepEqual(await response.json(), { status: "ok", service: "pi-desktop-memos-skills", protocolVersion: 2, modelMode: "manual", lightweight: false, contextualRecall: true });
     assert.equal(opened, 0);
   } finally {
     await close();

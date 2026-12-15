@@ -16,7 +16,8 @@ const { executeRemote, executeHub } = require("./remote-features.cjs");
 const { encodeBackup } = require("./backup.cjs");
 const { upstreamOwners } = require("./upstream-import.cjs");
 const { createPlatform } = require("./platform.cjs");
-const modelWorker = createHostModelWorker(pi);
+const hostRecovery = require('./host-recovery.cjs').createHostRecovery(pi);
+const modelWorker = createHostModelWorker(pi, hostRecovery);
 const { contributes } = require("./manifest.json");
 const [tool, maintenance, platformTool] = contributes.agentTools;
 const identifier = /^[A-Za-z0-9_-]{1,180}$/;
@@ -379,6 +380,7 @@ async function onUnload() {
   modelJobs.clear();
   recallDiagnostics.clear();
   modelWorker.stop();
+  hostRecovery.clear();
   if (pi.services) await pi.services.unregister("host-model");
   await pi.agent.unregisterTool(tool.name);
   await pi.agent.unregisterTool(maintenance.name);
@@ -834,8 +836,19 @@ async function runSkillAction(settings, context, action, input) {
   }
   await context.beforeSkillSend?.();
   const confirmed = ['embedding_start', 'embedding_cancel', 'recovery_run'].includes(action);
-  const result = action === 'scope' ? null : await localCall(pi, "skills", { scope, action, args: input,
-    ...(confirmed ? { confirmed: true } : {}), modelMode: settings.skillFollowModel === true ? "host" : "manual" }, context.signal, action === 'recovery_run' ? 240000 : 12000);
+  const send = (args, recoveryReview) => action === 'scope' ? null : localCall(pi, 'skills', { scope, action, args,
+    ...(confirmed ? { confirmed: true } : {}), ...(recoveryReview ? { recoveryReview } : {}),
+    modelMode: settings.skillFollowModel === true ? 'host' : 'manual' }, context.signal, action === 'recovery_run' ? 240000 : 12000);
+  let result;
+  if (settings.skillFollowModel === true && action === 'recovery_run') {
+    result = await hostRecovery.run({ sessionId: context.sessionId, scope, args: input, signal: context.signal, check: context.beforeSkillSend },
+      (review, revision) => send({ ...input, connectionRevision: revision }, review));
+  } else {
+    result = await send(input);
+    if (settings.skillFollowModel === true && action === 'recovery_review') result = await hostRecovery.review({
+      sessionId: context.sessionId, scope, snapshot: result, check: context.beforeSkillSend,
+    });
+  }
   return { scope, result, confirmed };
 }
 function startModelJob(sessionId, revision, budget, run) {

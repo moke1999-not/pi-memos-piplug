@@ -113,7 +113,7 @@ function bindDiagnostics({ invoke, confirmAction, state, make }) {
       detail.hidden = false;
       fields(detail, { '状态': recoveryLabels[result.state] || result.state, '轨迹数': result.traceCount, '已有任务奖励': result.rTask, '最近恢复': recoveryLabels[result.lastAttempt?.status] || null });
       if (!result.canRecover || !result.connection) {
-        if (result.canRecover) detail.append(node('p', '当前模型连接无法确认。恢复需要已启动并配置明确地址的兼容学习服务。', 'meta'));
+        if (result.canRecover) detail.append(node('p', '无法安全确认恢复所用的模型连接。请配置专用学习服务，或使用支持连接审阅的新版 PI-Desktop；跟随模式仅支持可审阅的连接。', 'meta'));
         message('恢复状态已读取。');
         return;
       }
@@ -121,6 +121,7 @@ function bindDiagnostics({ invoke, confirmAction, state, make }) {
       detail.append(node('p', '恢复对当前用户／项目的这一个任务运行。学习流程可能发送原任务文字、工具记录及相关学习证据。', 'meta'));
       const list = node('ul', null, 'items');
       recipients.forEach(text => list.append(node('li', text))); detail.append(list);
+      if (result.connection.expiresAt) detail.append(node('p', '连接预览有效至 ' + time(result.connection.expiresAt) + '；切换会话或修改连接后，请重新审阅。', 'meta'));
       const run = button('确认恢复此任务', async () => {
         busy = true; controls();
         try {

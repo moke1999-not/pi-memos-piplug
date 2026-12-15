@@ -22,7 +22,7 @@ async function readModelRoute(dir, sessionId, after = 0) {
 }
 
 /** Host-owned account identity only; never reads model credentials or session text. */
-function createHostModelWorker(pi) {
+function createHostModelWorker(pi, recovery) {
   const routes = new Set();
   let writes = Promise.resolve();
   let stopped = true;
@@ -61,13 +61,18 @@ function createHostModelWorker(pi) {
     if (stopped || epoch !== generation) return;
     let result;
     try {
-      const route = job.route;
-      if (!validId(job.id) || !route || !validId(route.sessionId) || !validId(route.turnId) || !validKey(route.modelKey) ||
-          !Number.isSafeInteger(route.observedAt) || route.observedAt > Date.now() + 1000 || Date.now() - route.observedAt > 86400000 ||
-          !Number.isSafeInteger(job.expiresAt) || job.expiresAt <= Date.now()) throw new Error("invalid_job");
-      if (!routes.has(routeKey(route))) {
-        const saved = await readModelRoute(await pi.plugin.getDataPath(), route.sessionId);
-        if (!saved || routeKey(saved) !== routeKey(route)) throw new Error('unobserved_model_route');
+      const route = job.recoveryReview ?? job.route;
+      if (!validId(job.id) || !route || !validId(route.sessionId) || !validKey(route.modelKey) ||
+          !Number.isSafeInteger(job.expiresAt) || job.expiresAt <= Date.now()) throw new Error('invalid_job');
+      if (job.recoveryReview) {
+        if (job.route || !recovery) throw new Error('invalid_recovery_job');
+        await recovery.authorize(job.recoveryReview);
+      } else {
+        if (!validId(route.turnId) || !Number.isSafeInteger(route.observedAt) || route.observedAt > Date.now() + 1000 || Date.now() - route.observedAt > 86400000) throw new Error('invalid_job');
+        if (!routes.has(routeKey(route))) {
+          const saved = await readModelRoute(await pi.plugin.getDataPath(), route.sessionId);
+          if (!saved || routeKey(saved) !== routeKey(route)) throw new Error('unobserved_model_route');
+        }
       }
       if (!enabled(await pi.plugin.getSettings()) || stopped || epoch !== generation) throw new Error("bridge_disabled");
       if (typeof job.system !== 'string' || job.system.length > 32768 || !Array.isArray(job.messages) || !job.messages.length ||
@@ -76,9 +81,15 @@ function createHostModelWorker(pi) {
       const pending = await localCall(pi, "models", { action: "check", id: job.id }, undefined, 4000);
       if (!enabled(await pi.plugin.getSettings()) || !pending?.pending || stopped || epoch !== generation || job.expiresAt <= Date.now()) throw new Error("request_cancelled");
       lastCompletionAt = Date.now();
-      result = await pi.agent.complete({ modelKey: route.modelKey, system: job.system, messages: job.messages, includeSessionContext: false });
+      const reviewed = job.recoveryReview ? { ...await recovery.authorize(job.recoveryReview), reviewRequestId: job.id } : {};
+      result = await pi.agent.complete({ modelKey: route.modelKey, system: job.system, messages: job.messages, includeSessionContext: false, ...reviewed });
       if (result?.modelKey !== route.modelKey || typeof result.text !== 'string' || !result.text.trim() || result.text.length > 1000000) throw new Error('invalid_completion');
       if (!enabled(await pi.plugin.getSettings())) throw new Error("bridge_disabled");
+      if (job.recoveryReview) {
+        await recovery.authorize(job.recoveryReview);
+        const current = await localCall(pi, 'models', { action: 'check', id: job.id }, undefined, 4000);
+        if (!current?.pending) throw new Error('recovery_connection_changed');
+      }
       result = { id: job.id, modelKey: result.modelKey, text: result.text, usage: result.usage };
     } catch {
       result = { id: job.id, error: 'host_completion_failed' };

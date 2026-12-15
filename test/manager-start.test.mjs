@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { createRequire } from 'node:module';
 import { PassThrough } from 'node:stream';
 import test from 'node:test';
@@ -115,13 +115,20 @@ test('duplicate component installs share a job while a conflicting start is bloc
   const status = (await call('status', {})).body.result;
   assert.equal(status.jobs.length, 1);
   assert.equal(status.jobs[0].status, 'running');
-  const [python] = commands.filter(({ args }) => args.includes('venv'));
+  let python;
+  for (let attempt = 0; attempt < 200 && !python; attempt++) {
+    python = commands.find(({ args }) => args.includes('venv'));
+    if (!python) await new Promise(done => setTimeout(done, 10));
+  }
   assert.ok(python);
   assert.equal(commands.filter(({ args }) => args.includes('venv')).length, 1);
   python.child.emit('close', 1);
   assert.equal((await call('status', {})).body.result.jobs[0].status, 'failed');
   assert.equal((await call('start')).status, 200);
-}));
+}, { runChild(file, args) {
+  if (args.includes('venv')) return new Promise(() => {});
+  return { code: file === 'python' && args.includes('-c') ? 0 : 1 };
+} }));
 
 test('manager exposes REST state while preserving existing skill status and refusing arbitrary input', () => fixture(async ({ call }) => {
   assert.equal((await call('status', {})).body.result.services.skill.state, 'stopped');
@@ -280,4 +287,41 @@ test('panel reuses an authenticated external manager and leaves it running on un
       assert.equal((await manage('status')).dependencies.node, false);
     });
   } finally { await external.close(); await rm(root, { recursive: true, force: true }); }
+});
+
+async function finishedJob(call) {
+  for (let attempt = 0; attempt < 200; attempt++) {
+    const job = (await call('status', {})).body.result.jobs.at(-1);
+    if (job && job.status !== 'running') return job;
+    await new Promise(done => setTimeout(done, 10));
+  }
+  throw new Error('install job did not finish');
+}
+
+test('document installs use a discovered interpreter when python is the store stub', async () => {
+  const python = join('C:', 'real-python', 'python.exe');
+  await fixture(async ({ call, commands, dataDir }) => {
+    const documentPython = join(dataDir, 'manager', 'document-python', process.platform === 'win32' ? 'Scripts/python.exe' : 'bin/python');
+    await mkdir(dirname(documentPython), { recursive: true });
+    await writeFile(documentPython, '');
+    assert.equal((await call('install', { component: 'documents' })).status, 200);
+    const job = await finishedJob(call);
+    assert.equal(job.status, 'succeeded', JSON.stringify(job));
+    const venv = commands.filter(({ args }) => args.includes('venv'));
+    assert.equal(venv.length, 1);
+    assert.equal(venv[0].file, python);
+    assert.ok(commands.some(({ file, args }) => file === 'uv' && args.join(' ') === 'python find'));
+  }, { runChild(file, args) {
+    if (file === 'uv' && args.join(' ') === 'python find') return { code: 0, output: python + '\n' };
+    return { code: file === python || file.includes('document-python') ? 0 : 1 };
+  } });
+});
+
+test('document installs report a missing interpreter instead of a venv failure', async () => {
+  await fixture(async ({ call }) => {
+    assert.equal((await call('install', { component: 'documents' })).status, 200);
+    const job = await finishedJob(call);
+    assert.equal(job.status, 'failed');
+    assert.equal(job.error, 'python_not_found');
+  }, { runChild() { return { code: 1 }; } });
 });

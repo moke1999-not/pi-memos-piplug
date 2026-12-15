@@ -1,6 +1,6 @@
 {
   "name": "pi-desktop-memos-skill-engine",
-  "version": "0.19.0",
+  "version": "0.19.9",
   "private": true,
   "engines": { "node": ">=22" },
   "scripts": { "prepare:engine": "node prepare-engine.mjs" },
