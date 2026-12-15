@@ -34,6 +34,7 @@ class Model:
         self.cache_layers = ()
         self.cache_state = 'disabled'
         self.calls = 0
+        self.kv_calls = 0
         torch.set_num_threads(args.threads)
         self.tokenizer = AutoTokenizer.from_pretrained(args.model_dir, local_files_only=True, trust_remote_code=False)
         self.model = AutoModelForCausalLM.from_pretrained(
@@ -119,8 +120,11 @@ class Model:
                                          max_new_tokens=count, do_sample=False,
                                          pad_token_id=self.tokenizer.eos_token_id, **override)
         generated = result[0, ids.shape[1]:]
+        content = self.tokenizer.decode(generated, skip_special_tokens=True)
         self.calls += 1
-        return self.tokenizer.decode(generated, skip_special_tokens=True), ids.shape[1], len(generated)
+        if 'past_key_values' in override:
+            self.kv_calls += 1
+        return content, ids.shape[1], len(generated)
 
 
 class ImageTextModel:
@@ -172,7 +176,8 @@ class ImageTextModel:
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__,
+                                     epilog='Use @FILE to read one UTF-8 argument per line. Keep the token in the environment.')
     model_source = parser.add_mutually_exclusive_group(required=True)
     model_source.add_argument('--model-dir', type=Path)
     model_source.add_argument('--clip-dir', type=Path)
@@ -184,7 +189,13 @@ def main():
     parser.add_argument('--device', choices=('cpu', 'cuda'), default='cpu')
     parser.add_argument('--threads', type=int, default=4)
     parser.add_argument('--context-tokens', type=int, default=4096)
-    args = parser.parse_args()
+    argv = sys.argv[1:]
+    if len(argv) == 1 and argv[0].startswith('@'):
+        try:
+            argv = Path(argv[0][1:]).read_text(encoding='utf-8-sig').splitlines()
+        except (OSError, UnicodeError):
+            parser.error('Cannot read the UTF-8 argument file')
+    args = parser.parse_args(argv)
     token = os.environ.get('PI_MEMOS_MODEL_TOKEN', '')
     if len(token) < 32 or not token.isascii() or any(not 33 <= ord(char) <= 126 for char in token):
         parser.error('Set PI_MEMOS_MODEL_TOKEN to a private ASCII token of at least 32 characters')
@@ -227,6 +238,7 @@ def main():
                 details = {'kind': 'image-text-embedding'} if args.clip_dir else {
                     'kind': 'chat', 'kv': model.cache_state, 'prefixTokens': len(model.prefix),
                     'loraLoaded': args.adapter_dir is not None,
+                    'kvCompleted': model.kv_calls,
                 }
                 self.send_json(200, {'status': 'ready', 'model': args.model, 'device': args.device,
                                      'completed': model.calls, **details})

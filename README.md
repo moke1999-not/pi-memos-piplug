@@ -1,10 +1,10 @@
 # MemOS Memory for PI-Desktop
 
-**0.19.11 候选版** · [下载安装包](dist/public/local.memos-0.19.11.piplug?raw=1)
+**0.19.12 候选版** · [下载安装包](dist/public/local.memos-0.19.12.piplug?raw=1)
 
 在 PI-Desktop 插件页选择「从安装包安装」，导入下载的 `.piplug`。升级前请备份数据，并确认记忆库目录与原配置一致。
 
-其他版本 · [0.19.10](dist/public/local.memos-0.19.10.piplug?raw=1) · [0.19.9](dist/public/local.memos-0.19.9.piplug?raw=1) · [0.19.0](dist/public/local.memos-0.19.0.piplug?raw=1)
+其他版本 · [0.19.11](dist/public/local.memos-0.19.11.piplug?raw=1) · [0.19.10](dist/public/local.memos-0.19.10.piplug?raw=1) · [0.19.9](dist/public/local.memos-0.19.9.piplug?raw=1) · [0.19.0](dist/public/local.memos-0.19.0.piplug?raw=1)
 
 ## 0.19.11 学习队列保留原任务的模型授权
 
@@ -99,20 +99,41 @@
 
 ## 本机模型执行
 
-使用 Python 3.10 或更新版本，先按本机 CPU／CUDA 安装 PyTorch，再安装 `scripts/requirements-local-model.txt` 中的依赖。请使用已经下载的可信模型目录。服务启动后只监听 `127.0.0.1`，并要求环境变量 `PI_MEMOS_MODEL_TOKEN` 中的私有令牌，长度至少 32 字符。
+使用 Python 3.11 或更新版本，先按本机 CPU／CUDA 安装 PyTorch，再安装 `scripts/requirements-local-model.txt` 中的依赖。请使用已经下载的可信模型目录。服务只监听 `127.0.0.1`，启动时从环境变量 `PI_MEMOS_MODEL_TOKEN` 读取至少 32 位的私有 ASCII 令牌。
 
 ```powershell
-python scripts/local-model.py --model-dir 'D:/models/chat' --model local-chat --port 18922
+python scripts/local-model.py --model-dir 'D:/models/chat' --model local-chat --port 18922 --context-tokens 32768
 ```
 
-在「技能服务」保存专用学习配置。聊天提供商选 `openai_compatible`，端点填 `http://127.0.0.1:18922/v1/chat/completions`，模型填 `local-chat`，API Key 填启动令牌。技能嵌入可继续使用独立模型服务。跟随会话模型时，可在 PI-Desktop 的提供商设置中添加同一回环地址和模型。
+日常启动可以把参数保存到 UTF-8 文件 `local-chat.args`，再运行 `python scripts/local-model.py '@local-chat.args'`。每行一个参数名或参数值，含空格的路径无需引号。令牌仍从环境变量读取。下面的参数同时启用 KV 前缀和 LoRA。
 
-任务恢复从技能诊断选择一条记录，审阅任务范围、端点和模型后确认。恢复结果由后台作业回读。恢复使用已保存的专用学习连接。跟随会话模式提供当前回合学习和恢复状态查看。
+```text
+--model-dir
+D:/models/chat
+--model
+local-chat
+--port
+18922
+--context-tokens
+32768
+--prefix
+D:/models/local-chat/prefix.txt
+--cache-dir
+D:/models/local-chat/kv
+--adapter-dir
+D:/models/local-chat/adapter
+```
 
-- **激活记忆**通过 `--prefix <文本文件> --cache-dir <缓存目录>` 启用。可多次指定 `--prefix`，按顺序计算同一前缀，启动时从 `safetensors` 重载 KV。权重、适配器或前缀变化会生成独立缓存。本机前缀可影响所有使用该连接的请求，请为不同范围开独立实例。正常请求内容不会写入前缀缓存。
-- **LoRA**用 `--adapter-dir <适配器目录>`，选择与基座匹配且包含 `adapter_model.safetensors` 的适配器。保存到面板的是回环模型连接，训练适配器需要独立的训练流程。
+1. 在 PI-Desktop「模型提供商」添加 OpenAI 兼容提供商，接口选 Chat Completions。基础地址填 `http://127.0.0.1:18922/v1`，模型 ID 填 `local-chat`，API Key 填启动令牌。在新会话中选用该模型。
+2. 将提供商窗口设在服务和基座都支持的范围内，为固定前缀和桌面系统提示保留空间。服务端 `--context-tokens` 上限为 32768，单次输出上限为 4096 token。窗口过小可能在桌面首次请求前触发压缩。该连接支持纯文本会话。
+3. 在 MemOS「技能服务」启用技能学习并选择跟随会话模型。专用学习也可选 `openai_compatible`，端点填 `http://127.0.0.1:18922/v1/chat/completions`，使用同一模型和令牌。技能嵌入可继续使用独立服务。
+4. 用同一令牌请求 `/health`。首次构建 KV 时 `kv` 为 `created`，使用相同参数和缓存目录重启时为 `loaded`。`loraLoaded` 表示已加载适配器。`completed` 和 `kvCompleted` 分别统计本进程成功完成的推理和其中使用前缀 KV 的推理。每次启动计数归零。
+
+- **KV 前缀**可多次指定 `--prefix`，按顺序计算同一前缀并以 `safetensors` 写入缓存。基座权重、适配器或前缀变化会生成独立缓存。前缀影响该连接上的所有请求，请为不同范围使用独立实例。正常请求内容不会写入前缀缓存。
+- **LoRA**使用与基座匹配且包含 `adapter_model.safetensors` 的适配器。适配器由独立训练流程生成。
 - **图文向量**用 `--clip-dir <CLIP 模型目录> --model local-clip --port 18923` 启动。在「工作台 → 原图」保存图文嵌入连接 `http://127.0.0.1:18923/v1`、模型和令牌，再索引已选库的原图。该连接提供文字找图和以图找图所需的共享向量空间。
-- 可请求认证的 `/health` 查看模型、KV 构建／重载状态、LoRA 加载和完成次数。聊天端返回文本或 SSE 帧，适用于纯文本学习及会话。图文向量服务只处理选定图片和文本，不生成图像描述。
+
+任务恢复从技能诊断选择一条记录，审阅任务范围、端点和模型后确认。恢复结果由后台作业回读。专用连接和支持审阅接口的宿主可以执行复核后的恢复。
 
 ## 升级与数据安全
 
