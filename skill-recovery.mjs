@@ -4,16 +4,45 @@ import { createHash, randomUUID } from 'node:crypto';
 const recoveryContext = new AsyncLocalStorage();
 export const isRecovering = () => recoveryContext.getStore() !== undefined;
 
+export function failRecovery() {
+  const context = recoveryContext.getStore();
+  const error = conflict('Recovery model request failed or authorization changed; review again');
+  if (context) context.failure ??= error;
+  return context?.failure ?? error;
+}
+
+export async function checkRecovery() {
+  const context = recoveryContext.getStore();
+  if (!context) return;
+  if (context.failure) throw context.failure;
+  try {
+    context.signal?.throwIfAborted();
+    if (context.checkConnection && !await context.checkConnection()) throw failRecovery();
+    context.signal?.throwIfAborted();
+    if (context.failure) throw context.failure;
+  } catch { throw failRecovery(); }
+}
+
+export async function recoveryModelCall(work) {
+  if (!isRecovering()) return work();
+  try {
+    await checkRecovery();
+    const result = await work();
+    await checkRecovery();
+    return result;
+  } catch { throw failRecovery(); }
+}
+
 export async function recoveryFetch(url, options) {
   const context = recoveryContext.getStore();
   if (!context) return fetch(url, options);
-  context.signal?.throwIfAborted();
-  if (!context.endpoints.has(new URL(url).href) || !await context.checkConnection?.()) {
-    throw conflict('The reviewed model connection is unavailable');
-  }
-  context.signal?.throwIfAborted();
-  const signals = [options.signal, context.signal].filter(Boolean);
-  return fetch(url, { ...options, redirect: 'error', ...(signals.length && { signal: AbortSignal.any(signals) }) });
+  return recoveryModelCall(async () => {
+    if (!context.endpoints.has(new URL(url).href)) throw failRecovery();
+    const signals = [options.signal, context.signal].filter(Boolean);
+    const response = await fetch(url, { ...options, redirect: 'error', ...(signals.length && { signal: AbortSignal.any(signals) }) });
+    if (!response.ok) throw failRecovery();
+    return response;
+  });
 }
 
 function conflict(message) {
@@ -84,8 +113,11 @@ export function createEpisodeRecovery(handle, {
     let status = 'failed';
     try {
       const execute = () => row.status === 'open' ? recoverOpenEpisodesAsSessionEnd([row], false) : recoverDirtyClosedEpisodes([row]);
-      if (connection) await recoveryContext.run({ ...connection, signal }, execute);
-      else await execute();
+      await recoveryContext.run({ ...connection, signal }, async () => {
+        await checkRecovery();
+        await execute();
+        await checkRecovery();
+      });
       signal?.throwIfAborted();
       const updated = episodes.getById(episodeId);
       if (updated?.status === 'closed') {
